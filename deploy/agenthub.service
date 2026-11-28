@@ -1,0 +1,20 @@
+[Unit]
+Description=AgentHub Cross-Host Multi-Agent Session Tree Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Uncomment to run under a dedicated non-root user:
+# User=agenthub
+# Group=agenthub
+WorkingDirectory=/data/agenthub/app
+EnvironmentFile=/data/agenthub/.env
+ExecStart=/data/agenthub/app/.venv/bin/aghub serve --host 127.0.0.1 --port 8765 --data-dir /data/agenthub/data
+Restart=on-failure
+RestartSec=3
+MemoryMax=512M
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

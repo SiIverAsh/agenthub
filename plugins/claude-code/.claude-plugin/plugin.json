@@ -1,0 +1,5 @@
+{
+  "name": "agenthub",
+  "version": "0.1.0",
+  "description": "Cross-host, multi-agent session tree hub for Claude Code: query session DAGs, search offline hosts, inspect transcripts, and auto-sync Claude Code sessions."
+}

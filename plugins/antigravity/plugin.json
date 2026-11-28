@@ -1,0 +1,12 @@
+{
+  "name": "agenthub",
+  "displayName": "AgentHub",
+  "version": "0.1.0",
+  "description": "Cross-host, multi-agent session tree hub: browse session DAGs, inspect offline host transcripts, search across agents, and auto-sync sessions.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open AgentHub session tree for the current project",
+    "Check AgentHub status and recent cross-host sessions for this project",
+    "Search AgentHub sessions across all hosts and agents for a past decision"
+  ]
+}

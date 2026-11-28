@@ -1,0 +1,19 @@
+{
+  "agenthub-sync": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./scripts/run-hook.sh session-start",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./scripts/run-hook.sh stop",
+        "timeout": 5
+      }
+    ]
+  }
+}

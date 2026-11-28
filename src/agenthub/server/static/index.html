@@ -1,0 +1,1833 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AgentHub — Cross-Host Multi-Agent Session Tree</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --bg-subtle: #161b22;
+      --bg-elevated: #1c2128;
+      --border: #30363d;
+      --border-muted: #21262d;
+      --fg: #e6edf3;
+      --fg-muted: #8b949e;
+      --accent: #58a6ff;
+      --accent-fg: #0d1117;
+      --success: #3fb950;
+      --warning: #d29922;
+      --danger: #f85149;
+      --agent-antigravity: #a371f7; /* Antigravity - 紫色 */
+      --agent-claude: #f0883e; /* Claude / Claude Code - 橙色 */
+      --agent-deepseek: #58a6ff; /* DeepSeek - 蓝色 */
+      --agent-codex: #ffffff; /* Codex - 白色节点 */
+      --agent-codex-stroke: #0d1117;
+      --agent-codex-text: #ffffff;
+      --agent-codex-halo: #ffffff;
+      --agent-codex-dot-border: rgba(255, 255, 255, 0.35);
+      --agent-grok: #7d8590; /* Grok - 灰色 */
+      --agent-generic: #f778ba; /* Other / Generic */
+      --c1: var(--agent-antigravity);
+      --c2: var(--agent-claude);
+      --c3: var(--agent-deepseek);
+      --c4: #e6edf3; /* Lane silver-white */
+      --c5: var(--agent-generic);
+      --lane-0: var(--agent-antigravity);
+      --lane-1: var(--agent-claude);
+      --lane-2: #e6edf3;
+      --lane-3: var(--agent-deepseek);
+      --lane-4: var(--agent-grok);
+      --lane-5: var(--agent-generic);
+      --radius: 8px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+    }
+
+    [data-theme="light"] {
+      --bg: #ffffff;
+      --bg-subtle: #f6f8fa;
+      --bg-elevated: #ffffff;
+      --border: #d0d7de;
+      --border-muted: #e5e9ee;
+      --fg: #1f2328;
+      --fg-muted: #656d76;
+      --accent: #0969da;
+      --accent-fg: #ffffff;
+      --success: #1a7f37;
+      --warning: #9a6700;
+      --danger: #cf222e;
+      --agent-antigravity: #8250df;
+      --agent-claude: #c65307;
+      --agent-deepseek: #0969da;
+      --agent-codex: #ffffff;
+      --agent-codex-stroke: #57606a;
+      --agent-codex-text: #24292f;
+      --agent-codex-halo: #57606a;
+      --agent-codex-dot-border: #57606a;
+      --agent-grok: #6e7781;
+      --agent-generic: #bf3989;
+      --c1: var(--agent-antigravity);
+      --c2: var(--agent-claude);
+      --c3: var(--agent-deepseek);
+      --c4: #8c959f;
+      --c5: var(--agent-generic);
+      --lane-0: var(--agent-antigravity);
+      --lane-1: var(--agent-claude);
+      --lane-2: #8c959f;
+      --lane-3: var(--agent-deepseek);
+      --lane-4: var(--agent-generic);
+      --lane-5: var(--agent-grok);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .app-shell {
+      display: grid;
+      grid-template-rows: 52px 1fr;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* Top Header */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 0 16px;
+      background: var(--bg-subtle);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+      font-size: 14px;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+    }
+    .brand-mark {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background: var(--c1);
+      color: #fff;
+      font-size: 13px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--fg-muted);
+      font-size: 11px;
+      font-family: var(--mono);
+    }
+
+    .search-box {
+      flex: 1;
+      max-width: 420px;
+      position: relative;
+    }
+    .search-input {
+      width: 100%;
+      padding: 6px 10px 6px 28px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--fg);
+      font-size: 12.5px;
+      outline: none;
+    }
+    .search-input:focus {
+      border-color: var(--accent);
+    }
+    .search-icon {
+      position: absolute;
+      left: 9px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--fg-muted);
+      pointer-events: none;
+    }
+    .search-dropdown {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      right: 0;
+      max-height: 360px;
+      overflow-y: auto;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: 0 12px 28px rgba(0,0,0,0.4);
+      z-index: 50;
+      display: none;
+    }
+    .search-dropdown.open { display: block; }
+    .search-hit {
+      display: block;
+      width: 100%;
+      text-align: left;
+      padding: 8px 10px;
+      border: 0;
+      border-bottom: 1px solid var(--border-muted);
+      background: transparent;
+      color: var(--fg);
+      cursor: pointer;
+    }
+    .search-hit:hover { background: var(--bg-subtle); }
+    .search-hit:last-child { border-bottom: 0; }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--fg);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+    .btn:hover { border-color: var(--fg-muted); }
+    .btn-primary {
+      background: var(--accent);
+      color: var(--accent-fg);
+      border-color: var(--accent);
+    }
+    .btn-primary:hover { opacity: 0.92; border-color: var(--accent); }
+
+    /* Main 3-Pane Workspace */
+    .workspace {
+      display: grid;
+      grid-template-columns: 230px minmax(360px, 1fr) minmax(380px, 1.05fr);
+      height: 100%;
+      overflow: hidden;
+    }
+
+    @media (max-width: 1080px) {
+      .workspace {
+        grid-template-columns: 200px 1fr;
+        grid-template-rows: 1fr 1fr;
+      }
+      .inspector-pane {
+        grid-column: 1 / -1;
+        border-left: 0 !important;
+        border-top: 1px solid var(--border);
+      }
+    }
+
+    /* Sidebar: Projects */
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      border-right: 1px solid var(--border);
+      background: var(--bg-subtle);
+      overflow: hidden;
+    }
+    .pane-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border-muted);
+      font-weight: 600;
+      font-size: 12px;
+      color: var(--fg-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .project-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .project-item {
+      width: 100%;
+      text-align: left;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--fg);
+      cursor: pointer;
+    }
+    .project-item:hover { background: var(--bg-elevated); }
+    .project-item.active {
+      background: var(--bg-elevated);
+      border-color: var(--accent);
+    }
+    .project-name {
+      font-family: var(--mono);
+      font-weight: 600;
+      font-size: 12.5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .project-meta {
+      margin-top: 3px;
+      font-size: 11px;
+      color: var(--fg-muted);
+      display: flex;
+      gap: 8px;
+    }
+
+    /* Middle: Tree / Graph Pane */
+    .tree-pane {
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      background: var(--bg);
+    }
+    .repo-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-subtle);
+    }
+    .repo-title-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .repo-title {
+      font-family: var(--mono);
+      font-weight: 700;
+      font-size: 14px;
+    }
+    .host-filters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .host-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--fg-muted);
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .host-pill:hover { color: var(--fg); }
+    .host-pill.active {
+      border-color: var(--accent);
+      background: rgba(88, 166, 255, 0.14);
+      color: var(--fg);
+    }
+    .dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+    }
+    .dot-online { background: var(--success); }
+    .dot-offline { background: var(--fg-muted); opacity: 0.65; }
+    .agent-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      border: 1.5px solid transparent;
+    }
+
+    .view-toggle {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--bg);
+      padding: 2px;
+      gap: 2px;
+    }
+    .view-btn {
+      padding: 3px 9px;
+      border: 0;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--fg-muted);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .view-btn.active {
+      background: var(--accent);
+      color: var(--accent-fg);
+    }
+
+    .tree-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px 14px;
+    }
+    .tree-footer {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding: 7px 14px;
+      border-top: 1px solid var(--border-muted);
+      color: var(--fg-muted);
+      font-size: 11.5px;
+      background: var(--bg-subtle);
+    }
+    .tree-footer-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .agent-legend {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      font-size: 11px;
+      color: var(--fg-muted);
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .graph-wrap { position: relative; }
+    .node-row {
+      width: 100%;
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      padding: 6px 10px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--fg);
+      cursor: pointer;
+      transition: background 120ms ease, opacity 140ms ease, border-color 120ms ease;
+    }
+    .node-row:hover { background: var(--bg-subtle); }
+    .node-row.selected {
+      background: var(--bg-elevated);
+      border-color: var(--accent);
+    }
+    .node-row.dim { opacity: 0.58; }
+    .node-row.very-dim { opacity: 0.24; }
+    .node-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+    }
+    .node-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .node-label {
+      font-family: var(--mono);
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .node-title {
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .branch-pill {
+      flex-shrink: 0;
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-muted);
+      color: var(--fg-muted);
+    }
+    .node-sub {
+      margin-top: 3px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 11.5px;
+      color: var(--fg-muted);
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    .dirty-tag {
+      color: var(--warning);
+      font-family: var(--mono);
+    }
+
+    /* Host attribution tree */
+    .host-group { margin-bottom: 14px; }
+    .host-group-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+      font-size: 12px;
+    }
+    .host-group-items {
+      padding-left: 12px;
+      border-left: 2px solid var(--border-muted);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    /* Right: Inspector Pane */
+    .inspector-pane {
+      display: flex;
+      flex-direction: column;
+      border-left: 1px solid var(--border);
+      background: var(--bg-subtle);
+      overflow: hidden;
+    }
+    .inspector-head {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border-muted);
+      background: var(--bg-elevated);
+    }
+    .inspector-title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .inspector-badges {
+      margin-top: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .tabs {
+      display: flex;
+      gap: 4px;
+      padding: 0 16px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-elevated);
+    }
+    .tab-btn {
+      padding: 8px 12px;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      background: transparent;
+      color: var(--fg-muted);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .tab-btn:hover { color: var(--fg); }
+    .tab-btn.active {
+      color: var(--fg);
+      border-bottom-color: var(--accent);
+    }
+
+    .inspector-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .card {
+      padding: 10px 12px;
+      border-radius: 7px;
+      border: 1px solid var(--border-muted);
+      background: var(--bg-elevated);
+    }
+    .mono { font-family: var(--mono); }
+    .muted { color: var(--fg-muted); }
+    .files-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    pre.code-block {
+      margin: 0;
+      padding: 10px 12px;
+      border-radius: 7px;
+      border: 1px solid var(--border-muted);
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .turn-card {
+      padding: 9px 11px;
+      border-radius: 7px;
+      border: 1px solid var(--border-muted);
+      background: var(--bg-elevated);
+    }
+    .turn-card.user { background: var(--bg); }
+    .turn-role {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--fg-muted);
+      margin-bottom: 4px;
+      display: flex;
+      justify-content: space-between;
+    }
+    .turn-text { white-space: pre-wrap; word-break: break-word; }
+
+    .inspector-footer {
+      padding: 10px 16px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-elevated);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .checkout-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    select.select-input, input.text-input, textarea.text-input {
+      padding: 5px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--fg);
+      font-size: 12px;
+    }
+    .cmd-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      font-family: var(--mono);
+      font-size: 11.5px;
+    }
+    .cmd-bar.open { display: flex; }
+
+    .empty-state {
+      padding: 36px 20px;
+      text-align: center;
+      color: var(--fg-muted);
+    }
+
+    /* Modals */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0,0,0,0.58);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 100;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: 100%;
+      max-width: 440px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .modal h3 { margin: 0; font-size: 15px; }
+    .form-field { display: flex; flex-direction: column; gap: 4px; }
+    .form-field label { font-size: 12px; color: var(--fg-muted); }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">✦</span>
+        <span>AgentHub</span>
+        <span id="server-badge" class="badge">MVP</span>
+      </div>
+
+      <div class="search-box">
+        <span class="search-icon">⌕</span>
+        <input id="search-input" class="search-input" type="search" placeholder="全文搜索所有主机的历史会话 (含离线主机)..." />
+        <div id="search-dropdown" class="search-dropdown"></div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="btn-seed-demo" class="btn" type="button" title="导入 paper_draft 示例树">导入示例</button>
+        <button id="btn-merge-modal" class="btn" type="button" title="合并多个分支节点">🔀 Merge</button>
+        <button id="btn-token-modal" class="btn" type="button" title="配置访问 Token">🔑 Token</button>
+        <button id="btn-theme" class="btn" type="button" title="切换深浅主题">◐</button>
+      </div>
+    </header>
+
+    <!-- Main 3-Pane Workspace -->
+    <main class="workspace">
+      <!-- Left: Projects -->
+      <aside class="sidebar">
+        <div class="pane-header">
+          <span>项目仓库</span>
+          <div style="display:flex;gap:4px">
+            <button id="btn-merge-proj-modal" class="btn" style="padding:2px 6px;font-size:11px" type="button" title="将两个非 GitHub 目录合并到同一棵树">合并</button>
+            <button id="btn-refresh" class="btn" style="padding:2px 6px;font-size:11px" type="button">刷新</button>
+          </div>
+        </div>
+        <div id="project-list" class="project-list"></div>
+      </aside>
+
+      <!-- Middle: Graph / Host Tree -->
+      <section class="tree-pane">
+        <div class="repo-bar">
+          <div class="repo-title-row">
+            <span id="repo-title" class="repo-title">未选择项目</span>
+            <div id="host-filters" class="host-filters"></div>
+          </div>
+          <div class="view-toggle">
+            <button id="btn-view-graph" class="view-btn active" type="button">演进树</button>
+            <button id="btn-view-hosts" class="view-btn" type="button">归属树</button>
+          </div>
+        </div>
+        <div id="tree-scroll" class="tree-scroll">
+          <div class="empty-state">正在加载项目...</div>
+        </div>
+        <div class="tree-footer">
+          <div class="tree-footer-row">
+            <span id="ancestry-hint">高亮路径 = 当前节点的祖先链</span>
+            <span id="tree-stats" class="mono">0 nodes</span>
+          </div>
+          <div class="agent-legend" aria-label="Agent 节点配色">
+            <span class="legend-item"><span class="agent-dot" style="background:var(--agent-codex);border-color:var(--agent-codex-dot-border)"></span>Codex</span>
+            <span class="legend-item"><span class="agent-dot" style="background:var(--agent-antigravity)"></span>Antigravity</span>
+            <span class="legend-item"><span class="agent-dot" style="background:var(--agent-claude)"></span>Claude</span>
+            <span class="legend-item"><span class="agent-dot" style="background:var(--agent-deepseek)"></span>DeepSeek</span>
+            <span class="legend-item"><span class="agent-dot" style="background:var(--agent-grok)"></span>Grok</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right: Inspector -->
+      <aside class="inspector-pane">
+        <div id="inspector-head" class="inspector-head">
+          <div class="muted">点选左侧树上的任意节点查看详情</div>
+        </div>
+        <div class="tabs">
+          <button data-tab="summary" class="tab-btn active" type="button">会话摘要</button>
+          <button data-tab="patch" class="tab-btn" type="button">Patch / 文件</button>
+          <button data-tab="transcript" class="tab-btn" type="button">脱敏对话</button>
+        </div>
+        <div id="inspector-body" class="inspector-body">
+          <div class="empty-state">暂无选中节点</div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Token Modal -->
+  <div id="token-modal" class="modal-backdrop">
+    <div class="modal">
+      <h3>连接鉴权 Token</h3>
+      <div class="muted">当服务端启用了 <code class="mono">AGENTHUB_TOKEN</code> 时，请填入 Bearer Token（仅保存在当前浏览器 localStorage）。</div>
+      <div id="token-error" style="display:none;color:var(--danger);font-size:12px"></div>
+      <div class="form-field">
+        <label for="token-input">Bearer Token</label>
+        <input id="token-input" class="text-input mono" type="password" placeholder="aghub_..." />
+      </div>
+      <div class="modal-actions">
+        <button id="btn-token-clear" class="btn" type="button" style="margin-right:auto">清除 Token</button>
+        <button id="btn-token-cancel" class="btn" type="button">取消</button>
+        <button id="btn-token-save" class="btn btn-primary" type="button">保存并重连</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Edit Node Modal -->
+  <div id="edit-node-modal" class="modal-backdrop">
+    <div class="modal">
+      <h3>✎ 编辑节点信息</h3>
+      <div class="form-field">
+        <label for="edit-title">标题</label>
+        <input id="edit-title" class="text-input" type="text" />
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <div class="form-field">
+          <label for="edit-branch">分支</label>
+          <input id="edit-branch" class="text-input mono" type="text" />
+        </div>
+        <div class="form-field">
+          <label for="edit-status">状态</label>
+          <select id="edit-status" class="select-input">
+            <option value="done">done</option>
+            <option value="running">running</option>
+            <option value="paused">paused</option>
+            <option value="merged">merged</option>
+            <option value="archived">archived</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-field">
+        <label for="edit-summary">交接摘要</label>
+        <textarea id="edit-summary" class="text-input" rows="4"></textarea>
+      </div>
+      <div class="form-field">
+        <label for="edit-todos">遗留待办（每行一条）</label>
+        <textarea id="edit-todos" class="text-input" rows="3"></textarea>
+      </div>
+      <div class="modal-actions">
+        <button id="btn-edit-cancel" class="btn" type="button">取消</button>
+        <button id="btn-edit-submit" class="btn btn-primary" type="button">保存修改</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Merge Projects Modal -->
+  <div id="merge-proj-modal" class="modal-backdrop">
+    <div class="modal">
+      <h3>🔗 合并两个项目到同一棵树</h3>
+      <div class="muted">适合非 GitHub 的普通文件夹：合并后历史节点将归入目标项目，且旧主机路径会自动绑定，后续推送不再分裂。</div>
+      <div class="form-field">
+        <label for="mp-source">被合并的来源项目</label>
+        <select id="mp-source" class="select-input"></select>
+      </div>
+      <div class="form-field">
+        <label for="mp-target">保留的目标项目</label>
+        <select id="mp-target" class="select-input"></select>
+      </div>
+      <div class="modal-actions">
+        <button id="btn-mp-cancel" class="btn" type="button">取消</button>
+        <button id="btn-mp-submit" class="btn btn-primary" type="button">确认合并</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Merge Modal -->
+  <div id="merge-modal" class="modal-backdrop">
+    <div class="modal">
+      <h3>🔀 创建 Merge 合流节点</h3>
+      <div class="form-field">
+        <label for="merge-parents">父节点标签或 ID（逗号分隔，如 S3, S4）</label>
+        <input id="merge-parents" class="text-input mono" type="text" placeholder="S1, S3, S4" />
+      </div>
+      <div class="form-field">
+        <label for="merge-title">合流标题</label>
+        <input id="merge-title" class="text-input" type="text" placeholder="汇总多分支结论并合入主线" />
+      </div>
+      <div class="form-field">
+        <label for="merge-branch">目标分支</label>
+        <input id="merge-branch" class="text-input mono" type="text" value="main" />
+      </div>
+      <div class="form-field">
+        <label for="merge-summary">交接摘要（可选）</label>
+        <textarea id="merge-summary" class="text-input" rows="3" placeholder="记录此次合流的关键结论与遗留事项..."></textarea>
+      </div>
+      <div class="modal-actions">
+        <button id="btn-merge-cancel" class="btn" type="button">取消</button>
+        <button id="btn-merge-submit" class="btn btn-primary" type="button">创建合流节点</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const AGENT_META = {
+      'antigravity': {
+        label: 'Antigravity',
+        icon: '✦',
+        color: 'var(--agent-antigravity)',
+        textColor: 'var(--agent-antigravity)',
+        haloColor: 'var(--agent-antigravity)',
+        stroke: 'var(--bg)',
+        dotBorder: 'transparent',
+      },
+      'claude-code': {
+        label: 'Claude Code',
+        icon: '◈',
+        color: 'var(--agent-claude)',
+        textColor: 'var(--agent-claude)',
+        haloColor: 'var(--agent-claude)',
+        stroke: 'var(--bg)',
+        dotBorder: 'transparent',
+      },
+      'claude': {
+        label: 'Claude',
+        icon: '◈',
+        color: 'var(--agent-claude)',
+        textColor: 'var(--agent-claude)',
+        haloColor: 'var(--agent-claude)',
+        stroke: 'var(--bg)',
+        dotBorder: 'transparent',
+      },
+      'deepseek': {
+        label: 'DeepSeek',
+        icon: '🐋',
+        color: 'var(--agent-deepseek)',
+        textColor: 'var(--agent-deepseek)',
+        haloColor: 'var(--agent-deepseek)',
+        stroke: 'var(--bg)',
+        dotBorder: 'transparent',
+      },
+      'dsh': {
+        label: 'DeepSeek',
+        icon: '🐋',
+        color: 'var(--agent-deepseek)',
+        textColor: 'var(--agent-deepseek)',
+        haloColor: 'var(--agent-deepseek)',
+        stroke: 'var(--bg)',
+        dotBorder: 'transparent',
+      },
+      'codex': {
+        label: 'Codex',
+        icon: '⬢',
+        color: 'var(--agent-codex)',
+        textColor: 'var(--agent-codex-text)',
+        haloColor: 'var(--agent-codex-halo)',
+        stroke: 'var(--agent-codex-stroke)',
+        dotBorder: 'var(--agent-codex-dot-border)',
+      },
+      'grok': {
+        label: 'Grok',
+        icon: '⊘',
+        color: 'var(--agent-grok)',
+        textColor: 'var(--agent-grok)',
+        haloColor: 'var(--agent-grok)',
+        stroke: 'var(--bg)',
+        dotBorder: 'transparent',
+      },
+      'generic': {
+        label: 'Generic',
+        icon: '◎',
+        color: 'var(--agent-generic)',
+        textColor: 'var(--agent-generic)',
+        haloColor: 'var(--agent-generic)',
+        stroke: 'var(--bg)',
+        dotBorder: 'transparent',
+      },
+    };
+
+    const LANE_COLORS = [
+      'var(--lane-0)',
+      'var(--lane-1)',
+      'var(--lane-2)',
+      'var(--lane-3)',
+      'var(--lane-4)',
+      'var(--lane-5)',
+    ];
+    const ROW_H = 56;
+
+    const state = {
+      token: localStorage.getItem('agenthub_token') || '',
+      theme: localStorage.getItem('agenthub_theme') || 'dark',
+      projects: [],
+      selectedProjectId: null,
+      graph: null,
+      selectedNodeId: null,
+      nodeDetail: null,
+      hostFilter: 'all',
+      viewMode: 'graph',
+      activeTab: 'summary',
+    };
+
+    if (state.theme === 'light') {
+      document.documentElement.setAttribute('data-theme', 'light');
+    }
+
+    function getAgent(key) {
+      const raw = String(key || '').trim();
+      const norm = raw.toLowerCase();
+      if (AGENT_META[norm]) return AGENT_META[norm];
+      if (norm.startsWith('claude')) return Object.assign({}, AGENT_META['claude'], { label: raw });
+      if (norm.startsWith('codex')) return Object.assign({}, AGENT_META['codex'], { label: raw });
+      if (norm.startsWith('antigravity')) return Object.assign({}, AGENT_META['antigravity'], { label: raw });
+      if (norm.startsWith('deepseek') || norm === 'dsh') return Object.assign({}, AGENT_META['deepseek'], { label: raw });
+      if (norm.startsWith('grok')) return Object.assign({}, AGENT_META['grok'], { label: raw });
+      return Object.assign({}, AGENT_META['generic'], { label: raw || 'Agent' });
+    }
+
+    function renderAgentDot(ag) {
+      return `<span class="agent-dot" style="background:${ag.color};border-color:${ag.dotBorder}"></span>`;
+    }
+
+    const reqSeq = {
+      project: 0,
+      node: 0,
+      search: 0,
+    };
+    let searchAbortController = null;
+
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function encodeProjectPath(projectId) {
+      return String(projectId || '')
+        .split('/')
+        .map(seg => encodeURIComponent(seg))
+        .join('/');
+    }
+
+    function formatShortTime(iso) {
+      if (!iso) return '';
+      try {
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) {
+          return String(iso).slice(0, 16);
+        }
+        const mm = String(d.getMonth() + 1).padStart(2, '0');
+        const dd = String(d.getDate()).padStart(2, '0');
+        const hh = String(d.getHours()).padStart(2, '0');
+        const mi = String(d.getMinutes()).padStart(2, '0');
+        return `${mm}-${dd} ${hh}:${mi}`;
+      } catch {
+        return String(iso).slice(0, 16);
+      }
+    }
+
+    async function copyToClipboard(text) {
+      if (navigator.clipboard && window.isSecureContext) {
+        try {
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch {
+          // fall through to textarea fallback
+        }
+      }
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return Boolean(ok);
+      } catch {
+        return false;
+      }
+    }
+
+    async function api(path, opts = {}) {
+      const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+      if (state.token) {
+        headers['Authorization'] = `Bearer ${state.token}`;
+      }
+      const res = await fetch(path, Object.assign({}, opts, { headers }));
+      if (res.status === 401) {
+        openTokenModal(state.token ? 'Token 无效或已过期，请重新输入。' : '服务端已开启 Token 鉴权，请输入 Bearer Token。');
+        throw new Error('Unauthorized');
+      }
+      if (!res.ok) {
+        const msg = await res.text();
+        throw new Error(msg || `HTTP ${res.status}`);
+      }
+      return res.json();
+    }
+
+    function openTokenModal(errorMsg = '') {
+      document.getElementById('token-input').value = state.token;
+      const errEl = document.getElementById('token-error');
+      if (errorMsg) {
+        errEl.textContent = errorMsg;
+        errEl.style.display = 'block';
+      } else {
+        errEl.textContent = '';
+        errEl.style.display = 'none';
+      }
+      document.getElementById('token-modal').classList.add('open');
+      setTimeout(() => document.getElementById('token-input').focus(), 20);
+    }
+    function closeTokenModal() {
+      document.getElementById('token-modal').classList.remove('open');
+    }
+
+    function updateAncestryHint() {
+      const hintEl = document.getElementById('ancestry-hint');
+      if (state.viewMode === 'hosts') {
+        hintEl.textContent = '按主机目录盘点全部历史会话';
+        return;
+      }
+      const n = state.nodeDetail;
+      if (n && n.ancestry && n.ancestry.length) {
+        const chain = n.ancestry.map(a => a.short_label);
+        hintEl.textContent = `当前继承链：${chain.join(' → ')}`;
+      } else {
+        hintEl.textContent = '高亮路径 = 当前节点的祖先链';
+      }
+    }
+
+    function getAncestorsSet(nodeId) {
+      const set = new Set();
+      if (!state.graph || !nodeId) return set;
+      const byId = new Map(state.graph.nodes.map(n => [n.node_id, n]));
+      const stack = [nodeId];
+      while (stack.length) {
+        const cur = stack.pop();
+        if (set.has(cur)) continue;
+        set.add(cur);
+        const node = byId.get(cur);
+        if (node && node.parent_ids) {
+          node.parent_ids.forEach(p => stack.push(p));
+        }
+      }
+      return set;
+    }
+
+    async function loadHealthAndProjects() {
+      try {
+        const h = await fetch('/api/health').then(r => r.json());
+        document.getElementById('server-badge').textContent = `v${h.version} · ${h.stats.nodes} nodes`;
+        if (h.auth_required && !state.token) {
+          openTokenModal();
+          return;
+        }
+      } catch (e) {
+        console.error(e);
+      }
+
+      try {
+        state.projects = await api('/api/projects');
+        renderProjectList();
+        if (!state.selectedProjectId && state.projects.length > 0) {
+          await selectProject(state.projects[0].project_id);
+        } else if (state.selectedProjectId) {
+          await selectProject(state.selectedProjectId);
+        } else {
+          renderEmptyWorkspace();
+        }
+      } catch (e) {
+        if (e.message !== 'Unauthorized') {
+          document.getElementById('tree-scroll').innerHTML =
+            `<div class="empty-state">加载失败: ${escapeHtml(e.message)}</div>`;
+        }
+      }
+    }
+
+    function renderEmptyWorkspace() {
+      document.getElementById('repo-title').textContent = '暂无项目';
+      document.getElementById('host-filters').innerHTML = '';
+      document.getElementById('tree-scroll').innerHTML = `
+        <div class="empty-state">
+          <div style="font-size:15px;font-weight:600;color:var(--fg);margin-bottom:8px">还没有同步任何会话树</div>
+          <div style="margin-bottom:14px">在任意主机运行 <code class="mono">aghub push</code> 推送本地记录，或点击右上角「导入示例」立即体验。</div>
+          <button class="btn btn-primary" type="button" onclick="seedDemo()">导入 paper_draft 示例树</button>
+        </div>
+      `;
+      document.getElementById('inspector-head').innerHTML = `<div class="muted">等待节点数据</div>`;
+      document.getElementById('inspector-body').innerHTML = `<div class="empty-state">暂无选中节点</div>`;
+    }
+
+    function renderProjectList() {
+      const el = document.getElementById('project-list');
+      if (!state.projects.length) {
+        el.innerHTML = `<div class="empty-state" style="padding:20px 8px">暂无仓库</div>`;
+        return;
+      }
+      el.innerHTML = state.projects.map(p => {
+        const active = p.project_id === state.selectedProjectId ? 'active' : '';
+        return `
+          <button class="project-item ${active}" data-pid="${escapeHtml(p.project_id)}" type="button">
+            <div class="project-name">📁 ${escapeHtml(p.name)}</div>
+            <div class="project-meta">
+              <span>${p.host_count} 主机</span>
+              <span>${p.node_count} 节点</span>
+              ${p.dirty_node_count ? `<span style="color:var(--warning)">${p.dirty_node_count} dirty</span>` : ''}
+            </div>
+          </button>
+        `;
+      }).join('');
+      el.querySelectorAll('.project-item').forEach(btn => {
+        btn.addEventListener('click', () => selectProject(btn.dataset.pid));
+      });
+    }
+
+    async function selectProject(projectId, preferredNodeId = null) {
+      const seq = ++reqSeq.project;
+      state.selectedProjectId = projectId;
+      state.hostFilter = 'all';
+      renderProjectList();
+      try {
+        const graph = await api(`/api/projects/${encodeProjectPath(projectId)}/graph`);
+        if (seq !== reqSeq.project) return;
+        state.graph = graph;
+        const nodes = state.graph.nodes || [];
+        if (preferredNodeId && nodes.some(n => n.node_id === preferredNodeId)) {
+          state.selectedNodeId = preferredNodeId;
+        } else if (state.selectedNodeId && nodes.some(n => n.node_id === state.selectedNodeId)) {
+          // keep currently selected node when refreshing the same project
+        } else if (nodes.length > 0) {
+          state.selectedNodeId = nodes[nodes.length - 1].node_id;
+        } else {
+          state.selectedNodeId = null;
+        }
+        renderRepoBar();
+        renderTree();
+        if (state.selectedNodeId) {
+          await loadNodeDetail(state.selectedNodeId);
+        } else {
+          state.nodeDetail = null;
+          renderInspector();
+        }
+      } catch (e) {
+        if (seq !== reqSeq.project) return;
+        if (e.message !== 'Unauthorized') {
+          document.getElementById('tree-scroll').innerHTML =
+            `<div class="empty-state">加载项目图失败: ${escapeHtml(e.message)}</div>`;
+        }
+      }
+    }
+
+    async function loadNodeDetail(nodeId) {
+      const seq = ++reqSeq.node;
+      state.selectedNodeId = nodeId;
+      renderTree();
+      try {
+        const detail = await api(`/api/nodes/${encodeURIComponent(nodeId)}`);
+        if (seq !== reqSeq.node) return;
+        state.nodeDetail = detail;
+        renderInspector();
+      } catch (e) {
+        if (seq !== reqSeq.node) return;
+        if (e.message !== 'Unauthorized') {
+          document.getElementById('inspector-body').innerHTML =
+            `<div class="empty-state">加载节点详情失败: ${escapeHtml(e.message)}</div>`;
+        }
+      }
+    }
+
+    function renderRepoBar() {
+      if (!state.graph) return;
+      document.getElementById('repo-title').textContent = state.graph.project.name;
+      const hosts = state.graph.hosts || [];
+      const pills = [
+        { host_id: 'all', label: '全部主机', online: null },
+        ...hosts.map(h => ({ host_id: h.host_id, label: h.host_id, online: h.online })),
+      ];
+      const el = document.getElementById('host-filters');
+      el.innerHTML = pills.map(p => {
+        const active = state.hostFilter === p.host_id ? 'active' : '';
+        const dot = p.online === null ? '' : `<span class="dot ${p.online ? 'dot-online' : 'dot-offline'}"></span>`;
+        return `<button class="host-pill ${active}" data-host="${escapeHtml(p.host_id)}" type="button">${dot}<span>${escapeHtml(p.label)}</span></button>`;
+      }).join('');
+      el.querySelectorAll('.host-pill').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.hostFilter = btn.dataset.host;
+          renderRepoBar();
+          renderTree();
+        });
+      });
+
+      document.getElementById('btn-view-graph').classList.toggle('active', state.viewMode === 'graph');
+      document.getElementById('btn-view-hosts').classList.toggle('active', state.viewMode === 'hosts');
+      document.getElementById('tree-stats').textContent =
+        `${state.graph.nodes.length} nodes · ${state.graph.branches.length} branches · ${hosts.length} hosts`;
+    }
+
+    function buildEdgePath(pIdx, pLane, cIdx, cLane, laneStep, opts = {}) {
+      const x1 = 16 + pLane * laneStep;
+      const y1 = pIdx * ROW_H + ROW_H / 2;
+      const x2 = 16 + cLane * laneStep;
+      const y2 = cIdx * ROW_H + ROW_H / 2;
+      if (x1 === x2) {
+        if (y2 >= y1) return `M ${x1} ${y1} L ${x2} ${y2}`;
+        // Rare upward explicit edge on same lane: bow gently to the right so it stays visible
+        const bowX = x1 + Math.max(10, laneStep * 0.65);
+        const midY = (y1 + y2) / 2;
+        return `M ${x1} ${y1} C ${bowX} ${midY}, ${bowX} ${midY}, ${x2} ${y2}`;
+      }
+      if (y2 > y1) {
+        if (cIdx - pIdx === 1) {
+          const midY = (y1 + y2) / 2;
+          return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
+        }
+        // Forking out to a new/outer lane: peel away right after parent so the fork never passes through intermediate dots on pLane
+        if (!opts.isMerge && cLane > pLane && !opts.childLaneBlocked) {
+          const curveEndY = y1 + ROW_H * 0.86;
+          const ctrl1Y = y1 + ROW_H * 0.48;
+          const ctrl2Y = y1 + ROW_H * 0.38;
+          return `M ${x1} ${y1} C ${x1} ${ctrl1Y}, ${x2} ${ctrl2Y}, ${x2} ${curveEndY} L ${x2} ${y2}`;
+        }
+        // Merging in (or child lane occupied between rows): run along parent lane then tuck into child
+        const curveStartY = y2 - ROW_H * 0.86;
+        const ctrl1Y = y2 - ROW_H * 0.38;
+        const ctrl2Y = y2 - ROW_H * 0.48;
+        return `M ${x1} ${y1} L ${x1} ${curveStartY} C ${x1} ${ctrl1Y}, ${x2} ${ctrl2Y}, ${x2} ${y2}`;
+      }
+      // Graceful curve for rare out-of-order explicit parent/child rows (y1 >= y2)
+      const midY = (y1 + y2) / 2;
+      return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
+    }
+
+    function renderTree() {
+      const container = document.getElementById('tree-scroll');
+      if (!state.graph || !state.graph.nodes.length) {
+        container.innerHTML = `<div class="empty-state">该项目暂无会话节点</div>`;
+        return;
+      }
+      if (state.viewMode === 'hosts') {
+        renderHostsView(container);
+      } else {
+        renderGraphView(container);
+      }
+    }
+
+    function renderGraphView(container) {
+      const nodes = state.graph.nodes;
+      const edges = state.graph.edges || [];
+      const hostsById = new Map((state.graph.hosts || []).map(h => [h.host_id, h]));
+      const idxById = new Map(nodes.map((n, i) => [n.node_id, i]));
+      const byId = new Map(nodes.map(n => [n.node_id, n]));
+      const ancestors = getAncestorsSet(state.selectedNodeId);
+
+      const maxLane = Math.max(0, ...nodes.map(n => n.lane || 0));
+      const laneStep = maxLane > 0 ? Math.max(12, Math.min(22, Math.floor(148 / maxLane))) : 22;
+      const svgW = Math.min(188, Math.max(52, 34 + maxLane * laneStep));
+      const svgH = nodes.length * ROW_H;
+
+      const laneRowSets = new Map();
+      nodes.forEach((n, idx) => {
+        const lane = n.lane || 0;
+        if (!laneRowSets.has(lane)) laneRowSets.set(lane, new Set());
+        laneRowSets.get(lane).add(idx);
+      });
+      function hasNodeBetween(lane, fromIdx, toIdx) {
+        const rows = laneRowSets.get(lane);
+        if (!rows) return false;
+        const lo = Math.min(fromIdx, toIdx);
+        const hi = Math.max(fromIdx, toIdx);
+        for (let r = lo + 1; r < hi; r++) {
+          if (rows.has(r)) return true;
+        }
+        return false;
+      }
+
+      let dimEdgesSvg = '';
+      let activeEdgesSvg = '';
+      edges.forEach(e => {
+        const p = byId.get(e.parent_id);
+        const c = byId.get(e.child_id);
+        if (!p || !c) return;
+        const pIdx = idxById.get(p.node_id);
+        const cIdx = idxById.get(c.node_id);
+        const pLane = p.lane || 0;
+        const cLane = c.lane || 0;
+        const onChain = ancestors.has(p.node_id) && ancestors.has(c.node_id);
+        const edgeOwner = (c.is_merge && pLane !== cLane) ? p : c;
+        const color = getAgent(edgeOwner.agent).haloColor;
+        const dash = e.edge_type === 'git_inferred' ? 'stroke-dasharray="4 3"' : '';
+        const d = buildEdgePath(pIdx, pLane, cIdx, cLane, laneStep, {
+          isMerge: Boolean(c.is_merge),
+          childLaneBlocked: hasNodeBetween(cLane, pIdx, cIdx),
+        });
+        const pathMarkup = `<path d="${d}" fill="none" stroke="${color}" stroke-width="${onChain ? 2.4 : 1.6}" ${dash} stroke-linecap="round" opacity="${onChain ? 1 : 0.34}" />`;
+        if (onChain) {
+          activeEdgesSvg += pathMarkup;
+        } else {
+          dimEdgesSvg += pathMarkup;
+        }
+      });
+      const edgesSvg = dimEdgesSvg + activeEdgesSvg;
+
+      let dotsSvg = '';
+      nodes.forEach((n, idx) => {
+        const cx = 16 + (n.lane || 0) * laneStep;
+        const cy = idx * ROW_H + ROW_H / 2;
+        const isSel = n.node_id === state.selectedNodeId;
+        const onChain = ancestors.has(n.node_id);
+        const ag = getAgent(n.agent);
+        if (isSel) {
+          dotsSvg += `<circle cx="${cx}" cy="${cy}" r="9.5" fill="${ag.haloColor}" opacity="0.22" />`;
+        }
+        dotsSvg += `<circle cx="${cx}" cy="${cy}" r="${isSel ? 5.5 : 4.5}" fill="${ag.color}" stroke="${ag.stroke}" stroke-width="1.5" opacity="${onChain ? 1 : 0.38}" />`;
+      });
+
+      const rowsHtml = nodes.map(n => {
+        const ag = getAgent(n.agent);
+        const host = hostsById.get(n.host_id);
+        const isSel = n.node_id === state.selectedNodeId;
+        const onChain = ancestors.has(n.node_id);
+        const hostMatch = state.hostFilter === 'all' || state.hostFilter === n.host_id;
+        const cls = [
+          'node-row',
+          isSel ? 'selected' : '',
+          !hostMatch ? 'very-dim' : (!onChain ? 'dim' : ''),
+        ].join(' ');
+        const gitRef = n.has_dirty_patch
+          ? `<span class="dirty-tag">● dirty patch</span>`
+          : (n.end_commit ? `<span class="mono">code@${escapeHtml(n.end_commit.slice(0, 7))}</span>` : '');
+        return `
+          <button class="${cls}" data-node="${escapeHtml(n.node_id)}" style="height:${ROW_H}px;padding-left:${svgW + 6}px" type="button">
+            <div class="node-top">
+              <div class="node-title-wrap">
+                <span class="node-label" style="color:${ag.textColor}">${n.is_merge ? '🔀 ' : ''}${escapeHtml(n.short_label)}</span>
+                <span class="node-title">${escapeHtml(n.title)}</span>
+              </div>
+              <span class="branch-pill">${escapeHtml(n.branch)}</span>
+            </div>
+            <div class="node-sub">
+              <span style="display:inline-flex;align-items:center;gap:4px">
+                <span class="dot ${host && host.online ? 'dot-online' : 'dot-offline'}"></span>
+                ${escapeHtml(n.host_id)}
+              </span>
+              <span>${ag.icon} ${escapeHtml(ag.label)}</span>
+              ${gitRef}
+              <span class="mono" style="margin-left:auto">${formatShortTime(n.ended_at)}</span>
+            </div>
+          </button>
+        `;
+      }).join('');
+
+      container.innerHTML = `
+        <div class="graph-wrap" style="min-height:${svgH}px">
+          <svg width="${svgW}" height="${svgH}" style="position:absolute;left:0;top:0;pointer-events:none">
+            ${edgesSvg}${dotsSvg}
+          </svg>
+          <div>${rowsHtml}</div>
+        </div>
+      `;
+
+      container.querySelectorAll('[data-node]').forEach(btn => {
+        btn.addEventListener('click', () => loadNodeDetail(btn.dataset.node));
+      });
+    }
+
+    function renderHostsView(container) {
+      const hosts = (state.graph.hosts || []).filter(
+        h => state.hostFilter === 'all' || h.host_id === state.hostFilter
+      );
+      const nodes = state.graph.nodes || [];
+      container.innerHTML = hosts.map(h => {
+        const hNodes = nodes.filter(n => n.host_id === h.host_id);
+        const items = hNodes.length
+          ? hNodes.map(n => {
+              const ag = getAgent(n.agent);
+              const sel = n.node_id === state.selectedNodeId ? 'selected' : '';
+              return `
+                <button class="node-row ${sel}" data-node="${escapeHtml(n.node_id)}" type="button" style="padding:7px 9px">
+                  <div class="node-top">
+                    <div class="node-title-wrap">
+                      ${renderAgentDot(ag)}
+                      <span class="node-label" style="color:${ag.textColor}">${ag.icon} ${escapeHtml(n.short_label)}</span>
+                      <span class="node-title">${escapeHtml(n.title)}</span>
+                    </div>
+                    <span class="mono muted" style="font-size:11px">${formatShortTime(n.ended_at)}</span>
+                  </div>
+                </button>
+              `;
+            }).join('')
+          : `<div class="muted" style="padding:6px 8px;font-size:12px">暂无提交节点（已登记目录镜像）</div>`;
+
+        return `
+          <div class="host-group">
+            <div class="host-group-head">
+              <div style="display:flex;align-items:center;gap:6px;font-weight:600">
+                <span class="dot ${h.online ? 'dot-online' : 'dot-offline'}"></span>
+                <span>${escapeHtml(h.host_id)}</span>
+                <span class="muted" style="font-weight:400">(${h.online ? '在线' : '离线 · ' + formatShortTime(h.last_seen_at)})</span>
+              </div>
+              <span class="mono muted" style="font-size:11px">${escapeHtml(h.local_path || '')}</span>
+            </div>
+            <div class="host-group-items">${items}</div>
+          </div>
+        `;
+      }).join('');
+
+      container.querySelectorAll('[data-node]').forEach(btn => {
+        btn.addEventListener('click', () => loadNodeDetail(btn.dataset.node));
+      });
+    }
+
+    function renderInspector() {
+      const headEl = document.getElementById('inspector-head');
+      const bodyEl = document.getElementById('inspector-body');
+      const n = state.nodeDetail;
+      if (!n) {
+        headEl.innerHTML = `<div class="muted">点选左侧树上的任意节点查看详情</div>`;
+        bodyEl.innerHTML = `<div class="empty-state">暂无选中节点</div>`;
+        return;
+      }
+
+      const ag = getAgent(n.agent);
+      const chain = (n.ancestry || []).map(a => a.short_label);
+      updateAncestryHint();
+
+      const statusPill = n.host_online
+        ? `<span class="badge" style="color:var(--success);border-color:var(--success)">● ${escapeHtml(n.host_id)} 在线</span>`
+        : `<span class="badge">○ ${escapeHtml(n.host_id)} 离线 · 云端快照可读</span>`;
+
+      headEl.innerHTML = `
+        <div class="inspector-title-row">
+          <div style="display:flex;align-items:center;gap:8px;min-width:0">
+            <span class="mono" style="font-weight:700;font-size:14px;color:${ag.textColor}">${escapeHtml(n.short_label)}</span>
+            <span style="font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(n.title)}</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+            <button id="btn-edit-node" class="btn" style="padding:2px 7px;font-size:11px" type="button" title="编辑标题/状态/摘要/待办">✎ 编辑</button>
+            <span class="mono muted" style="font-size:11.5px">${formatShortTime(n.ended_at)}</span>
+          </div>
+        </div>
+        <div class="inspector-badges">
+          ${statusPill}
+          <span class="badge">${renderAgentDot(ag)}<span>${ag.icon} ${escapeHtml(ag.label)}</span></span>
+          <span class="badge">${escapeHtml(n.branch)}</span>
+          <span class="badge">${escapeHtml(n.status)}</span>
+          ${n.end_commit ? `<span class="badge">code@${escapeHtml(n.end_commit.slice(0, 7))}</span>` : ''}
+          ${n.has_dirty_patch ? `<span class="badge" style="color:var(--warning);border-color:var(--warning)">dirty patch</span>` : ''}
+          ${n.redaction_count > 0 ? `<span class="badge">🛡 已脱敏 ${n.redaction_count} 处</span>` : ''}
+        </div>
+      `;
+      const editBtn = document.getElementById('btn-edit-node');
+      if (editBtn) {
+        editBtn.addEventListener('click', openEditNodeModal);
+      }
+
+      document.querySelectorAll('.tab-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tab === state.activeTab);
+      });
+
+      if (state.activeTab === 'summary') {
+        const todosHtml = (n.todos && n.todos.length)
+          ? `<ul style="margin:6px 0 0 18px;padding:0">${n.todos.map(t => `<li>${escapeHtml(t)}</li>`).join('')}</ul>`
+          : `<div class="muted" style="margin-top:4px">无遗留待办</div>`;
+        bodyEl.innerHTML = `
+          <div class="card">
+            <span class="muted">上下文继承链：</span>
+            <span class="mono" style="font-weight:600">${escapeHtml(chain.join(' → '))}</span>
+          </div>
+          <div class="card">
+            <div class="muted" style="font-size:11.5px;margin-bottom:4px">会话摘要</div>
+            <div style="white-space:pre-wrap">${escapeHtml(n.handoff_summary || '（暂无摘要）')}</div>
+          </div>
+          <div class="card">
+            <div class="muted" style="font-size:11.5px">遗留 / 下一步</div>
+            ${todosHtml}
+          </div>
+          ${n.host_local_path ? `<div class="muted mono" style="font-size:11px">Origin path: ${escapeHtml(n.host_local_path)}</div>` : ''}
+        `;
+      } else if (state.activeTab === 'patch') {
+        const filesHtml = (n.files && n.files.length)
+          ? `<div class="files-wrap">${n.files.map(f => `<span class="badge">${escapeHtml(f)}</span>`).join('')}</div>`
+          : `<div class="muted">未记录涉及文件</div>`;
+        const patchHtml = n.dirty_patch
+          ? `<pre class="code-block">${escapeHtml(n.dirty_patch)}</pre>`
+          : `<div class="card muted">该节点未附带未提交 Patch（工作区干净或历史导入未采集 diff）。</div>`;
+        bodyEl.innerHTML = `${filesHtml}${patchHtml}`;
+      } else {
+        if (!n.transcript || !n.transcript.length) {
+          bodyEl.innerHTML = `<div class="empty-state">该节点暂无原文对话记录</div>`;
+        } else {
+          bodyEl.innerHTML = n.transcript.map(t => `
+            <div class="turn-card ${t.role === 'user' ? 'user' : ''}">
+              <div class="turn-role">
+                <span>${t.role === 'user' ? 'User' : `${ag.icon} ${escapeHtml(ag.label)}${t.model ? ' · ' + escapeHtml(t.model) : ''}`}</span>
+                <span class="mono">${formatShortTime(t.timestamp)}</span>
+              </div>
+              <div class="turn-text">${escapeHtml(t.text)}</div>
+            </div>
+          `).join('');
+        }
+      }
+    }
+
+    async function seedDemo() {
+      try {
+        const graph = await api('/api/demo/seed', { method: 'POST' });
+        state.selectedProjectId = graph.project.project_id;
+        await loadHealthAndProjects();
+      } catch (e) {
+        alert('导入示例失败: ' + e.message);
+      }
+    }
+
+    // Event bindings
+    document.getElementById('btn-refresh').addEventListener('click', loadHealthAndProjects);
+    document.getElementById('btn-seed-demo').addEventListener('click', seedDemo);
+
+    document.getElementById('btn-theme').addEventListener('click', () => {
+      state.theme = state.theme === 'dark' ? 'light' : 'dark';
+      localStorage.setItem('agenthub_theme', state.theme);
+      if (state.theme === 'light') {
+        document.documentElement.setAttribute('data-theme', 'light');
+      } else {
+        document.documentElement.removeAttribute('data-theme');
+      }
+    });
+
+    document.getElementById('btn-view-graph').addEventListener('click', () => {
+      state.viewMode = 'graph';
+      renderRepoBar();
+      renderTree();
+      updateAncestryHint();
+    });
+    document.getElementById('btn-view-hosts').addEventListener('click', () => {
+      state.viewMode = 'hosts';
+      renderRepoBar();
+      renderTree();
+      updateAncestryHint();
+    });
+
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.activeTab = btn.dataset.tab;
+        renderInspector();
+      });
+    });
+
+    // Token modal
+    async function saveTokenAndReconnect() {
+      state.token = document.getElementById('token-input').value.trim();
+      localStorage.setItem('agenthub_token', state.token);
+      closeTokenModal();
+      await loadHealthAndProjects();
+    }
+    document.getElementById('btn-token-modal').addEventListener('click', () => openTokenModal(''));
+    document.getElementById('btn-token-cancel').addEventListener('click', closeTokenModal);
+    document.getElementById('btn-token-save').addEventListener('click', saveTokenAndReconnect);
+    document.getElementById('token-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') saveTokenAndReconnect();
+    });
+    document.getElementById('btn-token-clear').addEventListener('click', async () => {
+      state.token = '';
+      localStorage.removeItem('agenthub_token');
+      document.getElementById('token-input').value = '';
+      closeTokenModal();
+      await loadHealthAndProjects();
+    });
+
+    // Edit Node modal
+    function openEditNodeModal() {
+      const n = state.nodeDetail;
+      if (!n) return;
+      document.getElementById('edit-title').value = n.title || '';
+      document.getElementById('edit-branch').value = n.branch || 'main';
+      document.getElementById('edit-status').value = n.status || 'done';
+      document.getElementById('edit-summary').value = n.handoff_summary || '';
+      document.getElementById('edit-todos').value = (n.todos || []).join('\n');
+      document.getElementById('edit-node-modal').classList.add('open');
+    }
+    document.getElementById('btn-edit-cancel').addEventListener('click', () => {
+      document.getElementById('edit-node-modal').classList.remove('open');
+    });
+    document.getElementById('btn-edit-submit').addEventListener('click', async () => {
+      if (!state.nodeDetail) return;
+      const title = document.getElementById('edit-title').value.trim();
+      if (!title) return alert('标题不能为空');
+      const branch = document.getElementById('edit-branch').value.trim() || 'main';
+      const statusVal = document.getElementById('edit-status').value;
+      const handoff_summary = document.getElementById('edit-summary').value;
+      const todos = document.getElementById('edit-todos').value
+        .split('\n')
+        .map(s => s.trim())
+        .filter(Boolean);
+      try {
+        const updated = await api(`/api/nodes/${encodeURIComponent(state.nodeDetail.node_id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ title, branch, status: statusVal, handoff_summary, todos }),
+        });
+        document.getElementById('edit-node-modal').classList.remove('open');
+        state.nodeDetail = updated;
+        await selectProject(state.selectedProjectId, updated.node_id);
+      } catch (e) {
+        alert('保存修改失败: ' + e.message);
+      }
+    });
+
+    // Merge Projects modal
+    document.getElementById('btn-merge-proj-modal').addEventListener('click', () => {
+      if (state.projects.length < 2) {
+        return alert('至少需要 2 个项目才能合并');
+      }
+      const opts = state.projects
+        .map(p => `<option value="${escapeHtml(p.project_id)}">${escapeHtml(p.name)} (${p.node_count} nodes)</option>`)
+        .join('');
+      const srcEl = document.getElementById('mp-source');
+      const dstEl = document.getElementById('mp-target');
+      srcEl.innerHTML = opts;
+      dstEl.innerHTML = opts;
+      if (state.projects.length >= 2) {
+        srcEl.selectedIndex = 1;
+        dstEl.selectedIndex = 0;
+      }
+      document.getElementById('merge-proj-modal').classList.add('open');
+    });
+    document.getElementById('btn-mp-cancel').addEventListener('click', () => {
+      document.getElementById('merge-proj-modal').classList.remove('open');
+    });
+    document.getElementById('btn-mp-submit').addEventListener('click', async () => {
+      const source_project_id = document.getElementById('mp-source').value;
+      const target_project_id = document.getElementById('mp-target').value;
+      if (source_project_id === target_project_id) {
+        return alert('来源项目和目标项目不能相同');
+      }
+      try {
+        await api('/api/projects/merge', {
+          method: 'POST',
+          body: JSON.stringify({ source_project_id, target_project_id }),
+        });
+        document.getElementById('merge-proj-modal').classList.remove('open');
+        state.selectedProjectId = target_project_id;
+        await loadHealthAndProjects();
+      } catch (e) {
+        alert('合并项目失败: ' + e.message);
+      }
+    });
+
+    // Merge modal
+    document.getElementById('btn-merge-modal').addEventListener('click', () => {
+      if (!state.selectedProjectId) return alert('请先选择一个项目');
+      document.getElementById('merge-modal').classList.add('open');
+    });
+    document.getElementById('btn-merge-cancel').addEventListener('click', () => {
+      document.getElementById('merge-modal').classList.remove('open');
+    });
+    document.getElementById('btn-merge-submit').addEventListener('click', async () => {
+      const parents = document.getElementById('merge-parents').value.split(',').map(s => s.trim()).filter(Boolean);
+      const title = document.getElementById('merge-title').value.trim();
+      const branch = document.getElementById('merge-branch').value.trim() || 'main';
+      const summary = document.getElementById('merge-summary').value.trim();
+      if (!parents.length || !title) return alert('请填写父节点和标题');
+      try {
+        const created = await api('/api/nodes/merge', {
+          method: 'POST',
+          body: JSON.stringify({
+            project_id: state.selectedProjectId,
+            parent_ids: parents,
+            host_id: 'Web-UI',
+            agent: (state.nodeDetail && state.nodeDetail.agent) || 'antigravity',
+            branch,
+            title,
+            handoff_summary: summary,
+          }),
+        });
+        document.getElementById('merge-modal').classList.remove('open');
+        document.getElementById('merge-parents').value = '';
+        document.getElementById('merge-title').value = '';
+        document.getElementById('merge-summary').value = '';
+        state.selectedNodeId = created.node_id;
+        await loadHealthAndProjects();
+      } catch (e) {
+        alert('创建合流节点失败: ' + e.message);
+      }
+    });
+
+    // Search
+    let searchTimer = null;
+    const searchInput = document.getElementById('search-input');
+    const searchDropdown = document.getElementById('search-dropdown');
+    searchInput.addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      const q = searchInput.value.trim();
+      if (!q) {
+        if (searchAbortController) searchAbortController.abort();
+        searchDropdown.classList.remove('open');
+        return;
+      }
+      searchTimer = setTimeout(async () => {
+        const seq = ++reqSeq.search;
+        if (searchAbortController) searchAbortController.abort();
+        searchAbortController = new AbortController();
+        try {
+          const hits = await api(`/api/search?q=${encodeURIComponent(q)}&limit=12`, {
+            signal: searchAbortController.signal,
+          });
+          if (seq !== reqSeq.search) return;
+          if (!hits.length) {
+            searchDropdown.innerHTML = `<div class="muted" style="padding:10px">无匹配结果</div>`;
+          } else {
+            searchDropdown.innerHTML = hits.map(h => {
+              const ag = getAgent(h.agent);
+              return `
+              <button class="search-hit" data-pid="${escapeHtml(h.project_id)}" data-nid="${escapeHtml(h.node_id)}" type="button">
+                <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
+                  <span style="display:inline-flex;align-items:center;gap:6px;min-width:0">${renderAgentDot(ag)}<strong class="mono" style="color:${ag.textColor}">${escapeHtml(h.short_label)}</strong> <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(h.title)}</span></span>
+                  <span class="mono muted" style="font-size:11px;flex-shrink:0">${escapeHtml(h.project_name)} · ${escapeHtml(h.host_id)}</span>
+                </div>
+                <div class="muted" style="font-size:11.5px;margin-top:2px">${escapeHtml(h.snippet)}</div>
+              </button>
+            `;
+            }).join('');
+            searchDropdown.querySelectorAll('.search-hit').forEach(btn => {
+              btn.addEventListener('click', () => {
+                searchDropdown.classList.remove('open');
+                selectProject(btn.dataset.pid, btn.dataset.nid);
+              });
+            });
+          }
+          searchDropdown.classList.add('open');
+        } catch (e) {
+          if (e.name !== 'AbortError' && e.message !== 'Unauthorized') {
+            searchDropdown.innerHTML = `<div class="muted" style="padding:10px;color:var(--danger)">搜索失败: ${escapeHtml(e.message)}</div>`;
+            searchDropdown.classList.add('open');
+          }
+        }
+      }, 200);
+    });
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.search-box')) {
+        searchDropdown.classList.remove('open');
+      }
+    });
+
+    loadHealthAndProjects();
+  </script>
+</body>
+</html>

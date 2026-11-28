@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AgentHub — Cross-Host Session Tree</title>
+  <style>/*__INLINE_CSS__*/</style>
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">⑂</span>
+        <span class="brand-name">AgentHub</span>
+        <span id="health-pill" class="health-pill" title="AgentHub 服务状态">连接中...</span>
+      </div>
+      <div class="search-wrap">
+        <input id="search-input" class="search-input" type="search" placeholder="搜索跨主机历史会话..." autocomplete="off" />
+        <div id="search-results" class="search-dropdown" hidden></div>
+      </div>
+      <div class="top-actions">
+        <button id="btn-merge-open" class="btn btn-sm" type="button" title="创建 Merge 合流节点">🔀 Merge</button>
+        <button id="btn-refresh" class="btn btn-sm" type="button" title="刷新数据">↻</button>
+      </div>
+    </header>
+
+    <div id="offline-banner" class="offline-banner" hidden>
+      <div class="offline-msg">
+        <strong>无法连接到 AgentHub 服务端</strong>
+        <span id="offline-detail" class="muted"></span>
+      </div>
+      <button id="btn-retry" class="btn btn-sm btn-primary" type="button">↻ 重试</button>
+    </div>
+
+    <!-- Compact controls shown on narrow side pane (< 780px) -->
+    <div class="compact-bar">
+      <select id="compact-project-select" class="select-input" aria-label="选择项目"></select>
+      <div class="seg-group" role="tablist">
+        <button id="tab-compact-tree" class="seg-btn active" type="button">会话树</button>
+        <button id="tab-compact-detail" class="seg-btn" type="button">节点详情</button>
+      </div>
+    </div>
+
+    <div class="workspace" data-mobile-pane="tree">
+      <!-- Left: Projects -->
+      <aside class="pane projects-pane">
+        <div class="pane-head">
+          <span>项目仓库</span>
+          <span id="projects-count" class="badge">0</span>
+        </div>
+        <div id="project-list" class="pane-scroll"></div>
+      </aside>
+
+      <!-- Middle: Tree / Hosts -->
+      <section class="pane tree-pane">
+        <div class="repo-bar">
+          <div class="repo-bar-top">
+            <div class="repo-title-wrap">
+              <span id="repo-title" class="repo-title">选择一个项目</span>
+              <span id="tree-stats" class="muted mono tiny"></span>
+            </div>
+            <div class="seg-group">
+              <button id="btn-view-graph" class="seg-btn active" type="button">演进树</button>
+              <button id="btn-view-hosts" class="seg-btn" type="button">归属树</button>
+            </div>
+          </div>
+          <div id="host-filters" class="host-filters"></div>
+        </div>
+        <div id="tree-scroll" class="pane-scroll"></div>
+      </section>
+
+      <!-- Right: Inspector -->
+      <aside class="pane inspector-pane">
+        <div id="inspector-head" class="inspector-head">
+          <span class="muted">点击左侧节点查看节点详情</span>
+        </div>
+        <div id="inspector-actions" class="inspector-actions" hidden>
+          <button id="btn-edit-open" class="btn btn-sm" type="button" title="编辑标题/状态/摘要/待办">✎ 编辑节点</button>
+        </div>
+        <div id="inspector-tabs" class="inspector-tabs" hidden>
+          <button class="itab active" data-tab="summary" type="button">摘要</button>
+          <button class="itab" data-tab="patch" type="button">Dirty Patch <span id="patch-dot" class="warn-dot" hidden>●</span></button>
+          <button class="itab" data-tab="transcript" type="button">原文 <span id="turn-badge" class="badge">0</span></button>
+        </div>
+        <div id="inspector-body" class="pane-scroll inspector-body">
+          <div class="empty-state">请选择一个会话节点</div>
+        </div>
+      </aside>
+    </div>
+
+    <div id="toast" class="toast" hidden></div>
+
+    <!-- Edit Modal -->
+    <div id="edit-modal" class="modal-backdrop" hidden>
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3>✎ 编辑节点信息</h3>
+          <button class="icon-close" data-close="edit-modal" type="button">✕</button>
+        </div>
+        <form id="edit-form" class="modal-form">
+          <label>标题<input id="edit-title" class="text-input" type="text" required /></label>
+          <div class="form-row">
+            <label>状态
+              <select id="edit-status" class="select-input">
+                <option value="done">done</option>
+                <option value="running">running</option>
+                <option value="paused">paused</option>
+                <option value="merged">merged</option>
+                <option value="archived">archived</option>
+              </select>
+            </label>
+            <label>分支<input id="edit-branch" class="text-input mono" type="text" /></label>
+          </div>
+          <label>会话摘要<textarea id="edit-summary" class="text-input" rows="4"></textarea></label>
+          <label>待办事项（每行一条）<textarea id="edit-todos" class="text-input" rows="3"></textarea></label>
+          <div class="modal-foot">
+            <button class="btn" data-close="edit-modal" type="button">取消</button>
+            <button id="btn-edit-save" class="btn btn-primary" type="submit">保存</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Merge Modal -->
+    <div id="merge-modal" class="modal-backdrop" hidden>
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3>🔀 创建 Merge 合流节点</h3>
+          <button class="icon-close" data-close="merge-modal" type="button">✕</button>
+        </div>
+        <form id="merge-form" class="modal-form">
+          <label>父节点标签或 ID（逗号分隔，如 S2, S3）<input id="merge-parents" class="text-input mono" type="text" required placeholder="S1, S2" /></label>
+          <label>合流标题<input id="merge-title" class="text-input" type="text" required placeholder="汇总多分支结论并合入主线" /></label>
+          <label>目标分支<input id="merge-branch" class="text-input mono" type="text" value="main" /></label>
+          <label>摘要（可选）<textarea id="merge-summary" class="text-input" rows="3" placeholder="记录此次合流的关键结论与下一步..."></textarea></label>
+          <div class="modal-foot">
+            <button class="btn" data-close="merge-modal" type="button">取消</button>
+            <button id="btn-merge-submit" class="btn btn-primary" type="submit">创建合流节点</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+  <script>/*__INLINE_JS__*/</script>
+</body>
+</html>
