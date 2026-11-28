@@ -1,66 +1,139 @@
-# AgentHub (MVP)
+<div align="center">
 
-> **GitHub 管代码怎么变（What changed），AgentHub 管不同主机上的不同 Agent 当时怎么想、怎么聊（Why & How）。**
+# AgentHub
 
-AgentHub 是一个轻量的跨主机、多 Agent 会话中枢：以**项目文件夹**为根，把分布在 MacBook / Linux 服务器 / Windows 主机上的 **Antigravity、Codex、Claude Code、DeepSeek (DSH)** 等历史与实时会话自动脱敏、归拢并组织成类 GitHub 的**演进树（DAG）**与**归属树**——即使原主机已关机/离线，历史对话、节点摘要与未提交 `dirty patch` 依然随时可查、可中英文全文检索、可通过全 Agent 插件与侧边栏 UI 直接浏览。
+**GitHub 管代码怎么变（What changed），AgentHub 管不同电脑上的不同 AI 助手当时怎么想、怎么聊（Why & How）。**
 
-## 核心能力
+**简体中文** | [English](README.en.md)
 
-- **单进程服务端 + SQLite（WAL + FTS5）+ zlib 去重归档**：极轻占用，支持 Bearer Token 鉴权、跨主机在线心跳、中英文全文检索与含 `blobs/` 的完整一致性归档备份（`.tar.gz`）。
-- **零外部 CDN 的类 GitHub Web UI & Antigravity 侧边栏 MCP App**：支持深浅主题、「演进树 / 归属树」双视图切换、主机在线/离线筛选、点选节点高亮祖先链、节点摘要 / Dirty Patch / 脱敏原文查阅、节点元数据在线编辑与创建 Merge 合流节点。
-- **端侧 + 服务端双重幂等脱敏（`redactor.py`）**：上传前与入库前自动清洗 API Key（OpenAI / Anthropic / Google / Stripe / AWS）、GitHub / GitLab / HF / NPM / PyPI / Slack Token、Bearer / Basic Header、JWT、URL 凭据、Private Key 与环境变量密钥。
-- **跨机项目自动对齐（`git_anchor.py`）**：优先按 **GitHub / Git 标准化 Remote URL**（支持 SSH / HTTPS / 带端口 URL，跨主机即使目录名不同或浅克隆 `--depth 1` 也能精准归一），无远端时依次回退至 `.agenthub-project` 锚点 → Git Root Commit → 规范路径哈希。
-- **多 Agent 适配器**：开箱支持 **Antigravity**、**Codex CLI**、**Claude Code**（含 `subagents/` 独立归档与父子关联）、**DeepSeek Harness (`dsh`)** 原生只读扫描，以及 **DeepSeek / ChatGPT / Markdown / JSON / JSONL** 通用导入器。
-- **全 Agent 插件 + CLI + Stdio MCP Server**：一键安装到 **Antigravity（含侧边栏 MCP App）**、**Claude Code（MCP + Hooks + Skill）**、**Codex CLI（MCP + Skill）**、**DeepSeek DSH（MCP Wrapper + Skill）** 与后台定时增量同步守护进程（`sync-daemon`）。
+</div>
 
-## 本地快速启动
+如果你平时会在 **多台电脑**（比如自己的 MacBook、实验室/公司的 Linux 服务器、台式机）之间切换，而且同时用着 **多个 AI 编程助手**（Antigravity、Claude Code、Codex CLI、DeepSeek 等），你一定遇到过这种抓狂的瞬间：
+
+- 昨天在服务器用 Claude Code 调通了一个方案，今天在 MacBook 上想接着改，服务器却关机/断网了，根本查不到当时为什么那样设计；
+- 同一个项目里，上午用 Codex 写了前半段，下午换 Antigravity 写后半段，两个助手互相不知道对方干了什么，还得你手动复制粘贴上下文；
+- 某台机器上改了一半代码还没 `git commit`，换台电脑想继续，却忘了改过哪些文件。
+
+**AgentHub 就是为解决这些痛点而生的轻量级“跨电脑、多 AI 助手会话中枢”。**
+
+它会以**项目**为单位，自动把你分散在各台机器、各个 AI 助手里的对话记录清洗脱敏后收集起来，画成一张像 Git 提交记录一样清晰的**会话演进树**——就算原来的电脑已经关机，你依然可以随时在浏览器、终端或任意 AI 助手里搜索、翻看历史对话、查看交接摘要和未提交代码补丁（Dirty Patch）。
+
+---
+
+## 目录
+
+- [核心功能一览](#核心功能一览)
+- [支持的 AI 助手](#支持的-ai-助手)
+- [3 分钟本地体验（零配置试玩）](#3-分钟本地体验零配置试玩)
+- [正式上手：把你的多台电脑连起来](#正式上手把你的多台电脑连起来)
+  - [第 1 步：启动或部署服务端](#第-1-步启动或部署服务端)
+  - [第 2 步：在每台电脑初始化配置](#第-2-步在每台电脑初始化配置)
+  - [第 3 步：扫描并同步历史对话](#第-3-步扫描并同步历史对话)
+  - [第 4 步：一键安装插件，实现无感自动同步](#第-4-步一键安装插件实现无感自动同步)
+- [日常怎么用？三种打开方式](#日常怎么用三种打开方式)
+  - [方式一：Web 界面 & Antigravity 侧边栏](#方式一web-界面--antigravity-侧边栏)
+  - [方式二：直接在 AI 助手里提问（MCP 工具）](#方式二直接在-ai-助手里提问mcp-工具)
+  - [方式三：命令行（CLI）速查](#方式三命令行cli速查)
+- [你可能最关心的问题（原理与 FAQ）](#你可能最关心的问题原理与-faq)
+- [配置项与环境变量](#配置项与环境变量)
+- [项目结构与本地开发](#项目结构与本地开发)
+
+---
+
+## 核心功能一览
+
+- **按项目自动归拢，不怕电脑关机**：不管你在几台电脑上用过几个 AI 助手，同一个项目的对话会自动归到同一棵树下；数据统一存在中心库里，原主机离线也照样查得到。
+- **双视图可视化界面（零外部依赖）**：内置类 GitHub 风格的 Web 界面与 Antigravity 侧边栏应用，支持深/浅色主题、主机在线/离线筛选，以及两种视图一键切换：
+  - **演进树（DAG）**：像看 Git 分支图一样，看任务是怎么分叉、推进和合流（Merge）的；点任意节点即可高亮整条前因后果链路。
+  - **归属树**：按「电脑 → AI 助手」分组，快速找某台机器上的对话。
+- **未提交改动快照（Dirty Patch）**：支持顺手把当时还没 `git commit` 的代码差异（含新建的文本文件）附在最新会话节点上，换机器时一眼看清现场改了啥（且**绝不会**未经确认自动改动你的本地代码）。
+- **上传前自动“打码”脱敏**：在离开本机前和存入服务端前会做双重脱敏，自动把 API Key、Token、私钥、带密码的 URL、环境变量密钥替换成 `[REDACTED:...]`。
+- **装完插件自动跑，断网也不丢**：支持一键接管主流 AI 助手的生命周期钩子与定时后台同步；如果当时没连上服务器（比如 SSH 隧道没开），会话会先脱敏暂存在本地离线队列（`outbox`），网络恢复后自动补推，不会卡住你的 AI 助手。
+- **中英文全文搜索 + 极轻资源占用**：单进程 FastAPI 服务 + SQLite（WAL + FTS5 全文索引）+ 压缩去重存储，几百 MB 内存就能稳稳跑起来，一条命令即可完整打包备份。
+
+---
+
+## 支持的 AI 助手
+
+| AI 助手 / 来源 | 读取本地历史（扫描/推送） | 一键插件接入（MCP / 自动同步） | 说明 |
+| --- | :---: | :---: | --- |
+| **Antigravity** | 支持 | 支持 | 含侧边栏 & 全局栏 MCP App UI、`SessionStart`/`Stop` 钩子、规则与 Skill |
+| **Claude Code** | 支持 | 支持 | 完整支持子代理（`subagents/`）独立归档与父子关联；含 MCP + Hooks + Skill |
+| **Codex CLI** | 支持 | 支持 | 接入 MCP + Skill，且保留你原有的 `notify` 等配置不受影响 |
+| **DeepSeek Harness (`dsh`)** | 支持 | 支持 | 自动配置 MCP Wrapper 与共享 Skill，不覆盖原有 `AGENTS.md` |
+| **DeepSeek / ChatGPT 网页版及其他** | 手动导入 | — | 通过 `aghub import-file` 导入 `.md` / `.json` / `.jsonl` 对话记录 |
+
+---
+
+## 3 分钟本地体验（零配置试玩）
+
+如果你只是想先看看效果，不需要服务器，在自己电脑上 3 分钟就能跑起来。
+
+**环境要求**：Python 3.11+，以及包管理工具 [`uv`](https://docs.astral.sh/uv/)。
 
 ```bash
-# 1. 安装依赖
+# 1. 克隆仓库并安装依赖
+git clone <your-repo-url> agenthub
+cd agenthub
 uv sync --extra dev
 
-# 2. 启动本地服务端（带示例 paper_draft 仓库，便于立刻看交互）
+# 2. 启动本地服务，并自动填充一个演示项目（paper_draft）
 uv run aghub serve --host 127.0.0.1 --port 8765 --seed-demo
-# 浏览器访问 http://127.0.0.1:8765
 ```
 
-### 扫描并推送本机历史会话
+打开浏览器访问 **`http://127.0.0.1:8765`**，就能看到一个完整的跨主机示例仓库 `paper_draft`，可以先点点「演进树 / 归属树」、搜索、节点编辑和 Merge 合流试试手感。
+
+### 顺便看看本机有哪些历史对话（完全只读，不联网）
+
+另开一个终端，执行一次只读预扫：
 
 ```bash
-# 只读预扫（不联网），查看归属项目与脱敏统计
 uv run aghub scan --agents antigravity,codex,claude-code,dsh
-
-# 配置远端地址、Token 与本机名称（保存在 ~/.config/agenthub/config.toml，权限 0600）
-uv run aghub init --server http://127.0.0.1:8765 --host-id MacBook --token "<your-token>"
-
-# 脱敏并幂等推送到服务端（--include-dirty 仅将未提交 diff 附加到各项目最新一条会话）
-uv run aghub push --agents antigravity,codex,claude-code,dsh --include-dirty
-
-# 导入 DeepSeek / ChatGPT 导出的 Markdown 或 JSON
-uv run aghub import-file ./deepseek_chat.md --project ~/workspace/paper_draft --agent deepseek --branch exp/ablation
-
-# 查看当前目录跨主机摘要、终端树与编辑节点
-uv run aghub status
-uv run aghub tree
-uv run aghub edit S3 --status done --summary "已完成消融结果核对"
-
-# 非 GitHub 普通文件夹：生成本地锚点，或直接绑定/合并云端项目树
-uv run aghub link ./my_notes --name vlm_notes
-uv run aghub bind /data/ablation_1127 --to vlm_notes
-uv run aghub merge-projects ablation_1127 --into vlm_notes
-
-# 创建完整一致性归档备份（含 SQLite 索引 + blobs/ 对话与 Patch 原文）
-uv run aghub backup ./agenthub-backup.tar.gz
 ```
 
-## 部署到 Linux 服务器（systemd）
+它只会读取本机各 AI 助手的历史记录并在终端打印统计结果，告诉你：
+- 扫描到了多少个项目、多少条会话；
+- 本机脱敏规则识别并替换了多少条敏感信息（比如 API Key）。
 
-仓库内置了 `systemd` Unit 模板与 SSH 部署脚本（默认监听 `127.0.0.1:8765`）：
+整个过程不会修改任何历史文件，也不会上传任何数据。
 
-- [deploy/agenthub.service](deploy/agenthub.service)
-- [deploy/deploy-systemd.sh](deploy/deploy-systemd.sh)
+---
 
-部署命令：
+## 正式上手：把你的多台电脑连起来
+
+典型的多机架构非常轻量：找一台常开机的 Linux 服务器跑 AgentHub 服务端，其他每台电脑通过 SSH 隧道（或内网地址）连上来即可。
+
+```mermaid
+flowchart LR
+    subgraph Laptop["MacBook / 笔记本"]
+        A1["Antigravity / Claude Code / Codex / DSH"]
+        P1["aghub 插件 + 离线队列"]
+        A1 --> P1
+    end
+
+    subgraph GPU["Linux 工作站 / 服务器"]
+        A2["Claude Code / Codex / DSH"]
+        P2["aghub 插件 + 离线队列"]
+        A2 --> P2
+    end
+
+    subgraph Hub["中心服务器（默认 127.0.0.1:8765）"]
+        S["AgentHub 服务端（FastAPI + SQLite FTS5）"]
+        UI["Web UI / REST API"]
+        S --- UI
+    end
+
+    P1 -- "脱敏后推送（SSH 隧道 + Token）" --> S
+    P2 -- "脱敏后推送（本地 / SSH 隧道 + Token）" --> S
+```
+
+> **只想在单台电脑上用？** 也可以直接在本机运行 `aghub serve`，或者在 CLI/MCP 中加上 `--local-db` 参数直接读写本地 SQLite，连服务端进程都不用常驻。
+
+### 第 1 步：启动或部署服务端
+
+仓库自带了 `systemd` 服务模板和一键 SSH 部署脚本（[`deploy/deploy-systemd.sh`](deploy/deploy-systemd.sh)、[`deploy/agenthub.service`](deploy/agenthub.service)）。
+
+前提：目标 Linux 服务器已安装 `uv`，且你本机可以 SSH 免密登录。
 
 ```bash
 SSH_TARGET="user@your-server.example.com" \
@@ -69,38 +142,295 @@ REMOTE_BASE="/data/agenthub" \
 ./deploy/deploy-systemd.sh
 ```
 
-部署完成后，在本机开启 SSH 隧道即可安全访问 Web UI、CLI 与 MCP：
+部署脚本会自动帮你完成：
+1. 打包上传源码并用 `uv sync --no-dev` 安装生产依赖；
+2. 首次部署时，在 `/data/agenthub/.env` 自动生成一个随机的 Bearer Token（权限自动设为 `0600`）；
+3. 注册并启动 `agenthub.service`（默认仅监听 `127.0.0.1:8765`，不直接暴露公网，限制最大内存 512M）；
+4. 自动执行 `/api/health` 健康检查。
+
+<details>
+<summary>查看更多部署可选环境变量</summary>
+
+- `AGENTHUB_PORT`：服务监听端口（默认 `8765`）
+- `SERVICE_USER`：指定以某个非 root 用户运行 `systemd` 服务（如 `agenthub`）
+- `UV_DEFAULT_INDEX`：自定义 PyPI 镜像源
+
+</details>
+
+**从自己电脑安全连接到服务端**：
+
+在本地开一条 SSH 端口转发隧道，把远端的 `8765` 映射到本地 `8765`：
 
 ```bash
 ssh -N -L 8765:127.0.0.1:8765 -p 22 user@your-server.example.com
 ```
 
-## 全 Agent 插件一键安装（Antigravity / Claude Code / Codex / DSH）
+然后浏览器访问 `http://127.0.0.1:8765`，就能直接打开部署在服务器上的 AgentHub Web 界面了。
+（去服务器看一眼 `/data/agenthub/.env` 里的 `AGENTHUB_TOKEN`，下一步客户端配置会用到。）
 
-一条命令自动探测本机已安装的 Agent 并全部接线（保留原有配置如 Codex `notify` 与 DSH `AGENTS.md` 不受影响）：
+### 第 2 步：在每台电脑初始化配置
+
+在每一台需要同步会话的电脑上运行一次 `aghub init`，给这台机器起个好辨认的名字（`--host-id`）：
 
 ```bash
-# 一键安装全部检测到的 Agent 插件 + 后台定时增量同步守护进程
-uv run aghub plugin install all
-
-# 也可按需单独安装 / 卸载某个目标：
-# antigravity | claude-code | codex | dsh | sync-daemon | all
-uv run aghub plugin install antigravity
-uv run aghub plugin uninstall codex
-
-# 自检配置、服务端连通性、离线队列与所有 Agent 挂载状态
-uv run aghub plugin doctor
-
-# 手动补推离线期间缓存的脱敏会话
-uv run aghub flush-outbox
+uv run aghub init \
+  --server http://127.0.0.1:8765 \
+  --host-id MacBook \
+  --token "<你的 AGENTHUB_TOKEN>"
 ```
 
-MCP 暴露的 9 个模型可见工具：
-- UI & 只读：`open_agenthub`（Antigravity 左侧全局栏 + 右侧边栏 MCP App）、`list_projects`、`project_status`、`get_project_tree`、`inspect_node`、`search_sessions`
-- 写入与同步：`edit_node`、`create_merge_node`、`sync_session`
+如果有一些私密目录**不希望自动同步**，可以顺手排除（可重复传入多个目录）：
 
-## 运行测试
+```bash
+uv run aghub init \
+  --exclude-path ~/private_notes \
+  --exclude-path ~/company_secrets
+```
+
+配置会保存在 `~/.config/agenthub/config.toml`（文件权限自动设为仅本人可读的 `0600`）。
+
+### 第 3 步：扫描并同步历史对话
+
+把这台电脑上现有的历史对话一次性同步上去：
+
+```bash
+# 同步每个 AI 助手最近 50 条会话，并把各项目当前的未提交代码差异（dirty patch）附到最新会话上
+uv run aghub push --agents antigravity,codex,claude-code,dsh --include-dirty
+
+# 如果想把全部历史会话一股脑全推上去，加上 --all
+uv run aghub push --all --include-dirty
+
+# 不放心？先加 --dry-run 预演一遍，看看会推多少条、脱敏了什么
+uv run aghub push --all --dry-run
+```
+
+推送是**幂等**的：重复执行 `aghub push` 不会产生重复节点，只会增量更新有变化的会话。
+
+### 第 4 步：一键安装插件，实现无感自动同步
+
+手动推完历史记录后，装上插件就可以“忘了它的存在”：
+
+```bash
+# 自动探测本机安装了哪些 AI 助手，一键全部接线 + 安装后台定时同步守护进程
+uv run aghub plugin install all
+```
+
+你也可以按需单独安装或卸载某一个目标（可选：`antigravity`、`claude-code`、`codex`、`dsh`、`sync-daemon`、`all`）：
+
+```bash
+uv run aghub plugin install antigravity
+uv run aghub plugin uninstall codex
+```
+
+**安装后会自动发生什么？**
+- **开新对话时（`SessionStart` 钩子）**：自动向服务端发送在线心跳；如果发现其他电脑对当前项目有更新的进展或未提交补丁，会轻轻提示你的 AI 助手。
+- **结束对话时（`Stop` 钩子）**：在后台非阻塞地把刚刚的对话脱敏并推送上去（带 20 秒防抖，不拖慢界面）；连不上服务器就自动存进离线队列。
+- **后台定时兜底（`sync-daemon`）**：每隔 180 秒（可用 `--interval` 自定义）静默同步一次各助手的增量对话、上报心跳并清空离线队列。
+
+安装完后，建议跑一次体检命令确认全部绿灯：
+
+```bash
+uv run aghub plugin doctor
+```
+
+---
+
+## 日常怎么用？三种打开方式
+
+### 方式一：Web 界面 & Antigravity 侧边栏
+
+- **浏览器访问**：打开 `http://127.0.0.1:8765`（需填写 Token 登录，如服务端开启了鉴权）。
+- **Antigravity 内置面板**：装完 `antigravity` 插件后，左侧全局栏和右侧辅助栏都会出现 **AgentHub** 入口（也可让助手调用 `open_agenthub` 打开），不用切浏览器就能边写代码边翻跨机历史树。
+
+在界面里你可以：
+1. 在左上角切换项目，或在顶部做跨项目、跨主机的**中英文全文搜索**；
+2. 切换 **「演进树」**（按时间与分支看演进关系）或 **「归属树」**（按电脑和助手看归属）；
+3. 点选任意节点，高亮它的完整祖先脉络，在右侧详情面板查看**交接摘要、待办列表（Todos）、改动文件、Dirty Patch、脱敏对话原文**；
+4. 直接在线编辑节点标题/状态/摘要，或把两条并行分支合流成一个 **Merge 节点**。
+
+### 方式二：直接在 AI 助手里提问（MCP 工具）
+
+装完插件后，你的 AI 助手就已经具备了查询和更新 AgentHub 的能力。你可以直接用自然语言跟它聊，例如：
+
+- *“帮我查一下这个项目最近在实验室 Linux 机器上讨论了什么？”*
+- *“搜一下之前哪次对话提到过 `attention mask` 的 bug，不管在哪台电脑上。”*
+- *“看看节点 `S3` 的详情和它的未提交补丁，先给我总结改动，不要直接应用。”*
+- *“把我们刚才讨论完的结论写到 `S5` 节点的摘要里，状态改成 done。”*
+
+底层通过 Stdio MCP Server 暴露了 **9 个模型可见工具**：
+
+| 分类 | 工具名 | 用途 |
+| --- | --- | --- |
+| 界面 | `open_agenthub` | 在 Antigravity 侧边栏 / 全局栏打开交互式会话树 UI |
+| 只读查询 | `list_projects` | 列出所有已追踪的项目及主机/会话数量 |
+| 只读查询 | `project_status` | 查看某项目的跨机速览（在线主机、活跃分支、最近会话、待处理补丁） |
+| 只读查询 | `get_project_tree` | 获取项目的完整会话 DAG（节点、泳道、连线、分支） |
+| 只读查询 | `inspect_node` | 查看单个节点详情（摘要、待办、文件、Dirty Patch 与对话节选，原主机离线也能看） |
+| 只读查询 | `search_sessions` | 跨所有主机与助手做中英文全文检索（支持按项目/主机/助手筛选） |
+| 写入整理 | `edit_node` | 修改节点的标题、交接摘要、状态、分支或待办清单 |
+| 写入整理 | `create_merge_node` | 创建一个 Merge 里程碑节点，把多条分支上的会话合流 |
+| 即时同步 | `sync_session` | 立即脱敏并推送指定的本地会话（断网时自动进离线队列） |
+
+### 方式三：命令行（CLI）速查
+
+所有操作都可以通过 `uv run aghub <子命令>`（或在激活虚拟环境后直接 `aghub <子命令>`）完成。
+
+#### 日常查看与检索
+
+```bash
+# 查看当前目录对应项目的跨机状态（最近会话、在线主机、未提交补丁）
+uv run aghub status
+
+# 在终端里打印类 GitHub 的 ASCII 会话树
+uv run aghub tree
+
+# 跨主机、跨助手全文搜索
+uv run aghub search "消融实验"
+uv run aghub search "timeout" --agent claude-code --host Lab-4090
+```
+
+#### 整理节点与创建合流
+
+```bash
+# 编辑节点摘要、状态（done / running / paused / merged / archived）和待办
+uv run aghub edit S3 \
+  --status done \
+  --summary "已完成消融结果核对，确认开启 RoPE 缩放更稳定" \
+  --todo "补充 Table 3 误差棒"
+
+# 将多条分支的节点合并为一个里程碑节点
+uv run aghub merge \
+  --parents S2,S3 \
+  --branch main \
+  --title "合并数据清洗与消融实验结论" \
+  --summary "两条分支结论已对齐，准备进入论文撰写阶段"
+```
+
+#### 导入网页版对话文件（DeepSeek / ChatGPT 等）
+
+支持 `.md`、`.markdown`、`.txt`、`.json`（含 ChatGPT / DeepSeek 导出的 `mapping` 树结构）和 `.jsonl`：
+
+```bash
+uv run aghub import-file ./deepseek_chat.md \
+  --project ~/workspace/paper_draft \
+  --agent deepseek \
+  --branch exp/ablation
+```
+
+#### 离线队列与数据备份
+
+```bash
+# 检查并手动补推离线期间缓存的脱敏会话
+uv run aghub flush-outbox --dry-run
+uv run aghub flush-outbox
+
+# 创建完整一致性备份（推荐 .tar.gz，包含 SQLite 索引 + blobs/ 里的对话原文与补丁）
+uv run aghub backup ./agenthub-backup.tar.gz
+```
+
+---
+
+## 你可能最关心的问题（原理与 FAQ）
+
+### 1. 我的 API Key、密码和私钥会被上传吗？
+
+**不会，默认经过两道自动脱敏关卡。**
+
+在数据离开你的电脑之前（客户端 `redactor.py`），以及服务端入库之前，都会自动执行幂等脱敏，识别并替换以下敏感信息：
+- 主流模型与云平台密钥：OpenAI、Anthropic、Google API Key、AWS Access Key、Stripe Key、Hugging Face Token；
+- 代码托管与工具 Token：GitHub / GitLab / NPM / PyPI / Slack / AgentHub Token；
+- 通用凭据：PEM 格式私钥（`BEGIN ... PRIVATE KEY`）、HTTP `Bearer` / `Basic` 认证头、JWT、内嵌账号密码的 URL，以及形如 `*_API_KEY=...`、`*_SECRET=...`、`*_TOKEN=...`、`PASSWORD=...` 的环境变量赋值。
+
+此外：
+- 你可以用 `aghub init --exclude-path <目录>` 将不想同步的私密目录彻底排除；
+- 服务端默认只绑定 `127.0.0.1`，推荐通过 SSH 隧道 + Bearer Token 访问；
+- 无论通过插件还是 MCP，AgentHub 都**不会**自动把远端节点的 `dirty_patch` 应用到你的本地代码，必须由你本人看过之后明确确认。
+
+### 2. 两台电脑文件夹名字不一样，AgentHub 怎么知道它们是同一个项目？
+
+AgentHub（`git_anchor.py`）会按以下优先级自动识别项目身份：
+
+1. **Monorepo 子目录锚点**：如果当前子目录本身放了 `.agenthub-project` 文件，优先按它识别（方便把大仓库拆成多个独立子项目）；
+2. **Git 远端地址（最常用）**：自动提取并标准化 `git remote`（无论是 SSH 还是 HTTPS、带不带端口、带不带 `.git` 后缀，都会归一成同一个 ID，如 `github:owner/paper_draft`）。**即使两台电脑本地目录名不同，或者其中一台是浅克隆（`--depth 1`），也能精准合并到同一棵树下**；
+3. **非远端 Git 仓库 / 普通文件夹**：依次回退到仓库根目录的 `.agenthub-project` → Git 初始根提交（Root Commit）哈希 → 完整路径哈希。
+
+如果是非 Git 的普通文件夹（比如笔记本目录、实验数据目录），有三种方式让跨主机项目对齐：
+
+```bash
+# 方式 A：在文件夹里生成一个 .agenthub-project 锚点文件，同步到各台机器
+uv run aghub link ./my_notes --name vlm_notes
+
+# 方式 B：直接把本机某个路径绑定到云端已有的项目树
+uv run aghub bind /data/ablation_1127 --to vlm_notes
+
+# 方式 C：如果历史原因已经拆成了两个云端项目，一键把它们合并（并保留永久别名）
+uv run aghub merge-projects ablation_1127 --into vlm_notes
+```
+
+### 3. 没开 SSH 隧道或断网了，自动同步会报错卡住我的 AI 助手吗？
+
+**不会。** 所有生命周期钩子（`hook`）和后台守护进程（`sync-daemon`）都采用 **fail-open** 设计：
+- 服务端连不上时，不会报错打断对话，也不会阻塞界面；
+- `Stop` 钩子触发的推送会把已经脱敏的会话暂存到本地 `~/.local/share/agenthub/outbox/`（仅本人可读）；
+- 下次隧道连通后，后台同步或下一次推送会自动把队列补发出去，你也可以随时手动执行 `uv run aghub flush-outbox`。
+
+### 4. 备份 `.tar.gz` 和 `.db` 有什么区别？
+
+- `aghub backup backup.tar.gz`（**推荐**）：完整一致性备份，同时包含 SQLite 元数据/全文索引数据库和 `blobs/` 目录下的压缩对话原文与代码补丁；
+- `aghub backup backup.db`：仅备份 SQLite 索引文件，不包含 `blobs/` 原文内容。
+
+---
+
+## 配置项与环境变量
+
+客户端配置文件默认位于 `~/.config/agenthub/config.toml`（通过 `aghub init` 生成），所有字段都可以通过环境变量临时覆盖：
+
+| 配置项（`config.toml`） | 对应环境变量 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| — | `AGENTHUB_CONFIG` | `~/.config/agenthub/config.toml` | 指定配置文件路径 |
+| `server_url` | `AGENTHUB_SERVER` | `http://127.0.0.1:8765` | AgentHub 服务端地址 |
+| `token` | `AGENTHUB_TOKEN` | （空） | Bearer 鉴权 Token（服务端启动时也可读取此环境变量） |
+| `host_id` | `AGENTHUB_HOST_ID` | 当前主机名 | 该电脑在会话树中的显示名称（如 `MacBook`、`Lab-4090`） |
+| `data_dir` | `AGENTHUB_DATA_DIR` | `~/.local/share/agenthub` | 数据目录（服务端数据库与客户端离线队列所在位置） |
+| `exclude_paths` | `AGENTHUB_EXCLUDE_PATHS` | `[]` | 禁止自动同步的目录前缀（环境变量用逗号分隔） |
+
+---
+
+## 项目结构与本地开发
+
+```text
+agenthub/
+├── src/agenthub/
+│   ├── adapters/       # 各 AI 助手只读扫描器（Antigravity / Codex / Claude Code / DSH / 通用导入）
+│   ├── cli/            # `aghub` 命令行入口
+│   ├── mcp/            # Stdio MCP Server 与打包好的侧边栏 MCP App HTML
+│   ├── server/         # FastAPI REST API 与内置零依赖 Web UI
+│   ├── storage/        # SQLite (WAL + FTS5) + 压缩去重归档存储
+│   ├── git_anchor.py   # 跨机项目身份识别与 Dirty Patch 捕获
+│   ├── redactor.py     # 端侧/服务端双重幂等脱敏引擎
+│   ├── outbox.py       # 离线队列与防抖机制
+│   └── plugin_ops.py   # 全 Agent 插件安装/卸载/钩子/守护进程/体检
+├── plugins/            # Antigravity / Claude Code / 共享 Skill 插件清单与脚本
+├── ui/mcp-app/         # Antigravity 侧边栏 MCP App 前端源码与构建脚本
+├── deploy/             # Linux systemd 服务模板与一键 SSH 部署脚本
+└── tests/              # 单元测试与集成测试
+```
+
+### 运行测试
 
 ```bash
 uv run pytest -v
 ```
+
+### 重新构建 Antigravity 侧边栏 MCP App（修改前端 UI 后）
+
+```bash
+npm --prefix ui/mcp-app install
+npm --prefix ui/mcp-app run build
+```
+
+---
+
+## License
+
+[MIT](LICENSE)
