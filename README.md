@@ -60,6 +60,7 @@
 | **Antigravity** | 支持 | 支持 | 含侧边栏 & 全局栏 MCP App UI、`SessionStart`/`Stop` 钩子、规则与 Skill |
 | **Claude Code** | 支持 | 支持 | 完整支持子代理（`subagents/`）独立归档与父子关联；含 MCP + Hooks + Skill |
 | **Codex CLI** | 支持 | 支持 | 接入 MCP + Skill，且保留你原有的 `notify` 等配置不受影响 |
+| **GitHub Copilot** | 支持 | 支持 | 支持 Copilot CLI / Desktop App (`~/.copilot`) 与 VS Code Copilot Chat (`chatSessions`)；含父子会话关联、Checkpoint Commit 与 Skill |
 | **DeepSeek Harness (`dsh`)** | 支持 | 支持 | 自动配置 MCP Wrapper 与共享 Skill，不覆盖原有 `AGENTS.md` |
 | **DeepSeek / ChatGPT 网页版及其他** | 手动导入 | — | 通过 `aghub import-file` 导入 `.md` / `.json` / `.jsonl` 对话记录 |
 
@@ -88,7 +89,7 @@ uv run aghub serve --host 127.0.0.1 --port 8765 --seed-demo
 另开一个终端，执行一次只读预扫：
 
 ```bash
-uv run aghub scan --agents antigravity,codex,claude-code,dsh
+uv run aghub scan --agents antigravity,codex,claude-code,dsh,copilot
 ```
 
 它只会读取本机各 AI 助手的历史记录并在终端打印统计结果，告诉你：

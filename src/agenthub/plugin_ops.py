@@ -27,6 +27,7 @@ CODEX_TOML_BEGIN = "# >>> agenthub-mcp >>>"
 CODEX_TOML_END = "# <<< agenthub-mcp <<<"
 CLAUDE_HOOK_MARKER = "plugins/agenthub/scripts/run-hook.sh"
 LAUNCHD_LABEL = "com.agenthub.sync"
+SCHTASKS_NAME = "AgentHubSync"
 
 
 def _atomic_write(path: Path, text: str, mode: int | None = None) -> None:
@@ -231,15 +232,17 @@ def handle_stop_hook(
         cmd.append("--local-db")
 
     launcher = spawn_fn or subprocess.Popen
+    popen_kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "start_new_session": True,
+        "close_fds": True,
+    }
+    if spawn_fn is None and os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        launcher(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-            close_fds=True,
-        )
+        launcher(cmd, **popen_kwargs)
     except Exception:
         pass
     return {}
@@ -255,8 +258,11 @@ def find_repo_root() -> Path:
 
 
 def _resolve_aghub_bin(repo_root: Path) -> Path | None:
+    exe_dir = Path(sys.executable).resolve().parent
     candidates = [
-        Path(sys.executable).resolve().parent / "aghub",
+        exe_dir / "aghub.exe",
+        exe_dir / "aghub",
+        repo_root / ".venv" / "Scripts" / "aghub.exe",
         repo_root / ".venv" / "bin" / "aghub",
     ]
     for cand in candidates:
@@ -310,6 +316,20 @@ echo "AgentHub runtime not found. Re-run 'aghub plugin install all'." >&2
 exit 1
 """
     _atomic_write(script_path, content, mode=0o755)
+    return script_path
+
+
+def _write_mcp_cmd_wrapper(script_path: Path, repo_root: Path) -> Path:
+    py_bin = Path(sys.executable).resolve()
+    aghub_bin = _resolve_aghub_bin(repo_root)
+    lines = [
+        "@echo off",
+        "set PYTHONUTF8=1",
+    ]
+    if aghub_bin:
+        lines.append(f'if exist "{aghub_bin}" ("{aghub_bin}" mcp %* & exit /b %ERRORLEVEL%)')
+    lines.append(f'"{py_bin}" -m agenthub.cli.main mcp %*')
+    _atomic_write(script_path, "\r\n".join(lines) + "\r\n")
     return script_path
 
 
@@ -378,6 +398,15 @@ def _read_json_dict(path: Path) -> dict[str, Any]:
         return {}
 
 
+def _is_claude_agenthub_hook_cmd(cmd: str) -> bool:
+    norm = cmd.replace("\\", "/")
+    return (
+        CLAUDE_HOOK_MARKER in norm
+        or "plugins/agenthub/scripts/run-hook.cmd" in norm
+        or "agenthub.cli.main hook" in norm
+    )
+
+
 def _strip_claude_agenthub_hooks(entries: Any) -> list[Any]:
     if not isinstance(entries, list):
         return []
@@ -391,13 +420,13 @@ def _strip_claude_agenthub_hooks(entries: Any) -> list[Any]:
             kept = [
                 h
                 for h in hooks
-                if not (isinstance(h, dict) and CLAUDE_HOOK_MARKER in str(h.get("command") or ""))
+                if not (isinstance(h, dict) and _is_claude_agenthub_hook_cmd(str(h.get("command") or "")))
             ]
             if kept:
                 new_group = dict(group)
                 new_group["hooks"] = kept
                 cleaned.append(new_group)
-        elif CLAUDE_HOOK_MARKER not in str(group.get("command") or ""):
+        elif not _is_claude_agenthub_hook_cmd(str(group.get("command") or "")):
             cleaned.append(group)
     return cleaned
 
@@ -419,6 +448,8 @@ def install_claude_code_plugin(home_dir: Path | None = None) -> dict[str, str]:
             os.chmod(sh_file, 0o755)
         except OSError:
             pass
+    if os.name == "nt":
+        _write_mcp_cmd_wrapper(plugin_dir / "scripts" / "run-mcp.cmd", repo_root)
 
     skill_file = _install_shared_skill(home / ".claude" / "skills" / "agenthub", repo_root)
 
@@ -428,10 +459,17 @@ def install_claude_code_plugin(home_dir: Path | None = None) -> dict[str, str]:
     mcp_servers = cj_data.get("mcpServers")
     if not isinstance(mcp_servers, dict):
         mcp_servers = {}
-    mcp_servers["agenthub"] = {
-        "command": "bash",
-        "args": [str(plugin_dir / "scripts" / "run-mcp.sh")],
-    }
+    if os.name == "nt":
+        mcp_servers["agenthub"] = {
+            "command": str(Path(sys.executable).resolve()),
+            "args": ["-m", "agenthub.cli.main", "mcp"],
+            "env": {"PYTHONUTF8": "1"},
+        }
+    else:
+        mcp_servers["agenthub"] = {
+            "command": "bash",
+            "args": [str(plugin_dir / "scripts" / "run-mcp.sh")],
+        }
     cj_data["mcpServers"] = mcp_servers
     _atomic_write(claude_json, json.dumps(cj_data, indent=2, ensure_ascii=False) + "\n")
 
@@ -443,14 +481,20 @@ def install_claude_code_plugin(home_dir: Path | None = None) -> dict[str, str]:
         hooks = {}
 
     hook_script = str(plugin_dir / "scripts" / "run-hook.sh")
+    py_posix = Path(sys.executable).resolve().as_posix()
     for event_name, sub_cmd in (("SessionStart", "session-start"), ("Stop", "stop")):
         existing = _strip_claude_agenthub_hooks(hooks.get(event_name))
+        hook_cmd = (
+            f'"{py_posix}" -m agenthub.cli.main hook {sub_cmd} --agent claude-code'
+            if os.name == "nt"
+            else f"{hook_script} {sub_cmd}"
+        )
         existing.append(
             {
                 "hooks": [
                     {
                         "type": "command",
-                        "command": f"{hook_script} {sub_cmd}",
+                        "command": hook_cmd,
                         "timeout": 5,
                     }
                 ]
@@ -532,13 +576,23 @@ def _escape_toml_str(val: str) -> str:
 def _upsert_codex_mcp_block(config_path: Path, mcp_script: Path) -> None:
     existing = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
     stripped = _CODEX_BLOCK_RE.sub("\n", existing).rstrip()
-    block = (
-        f"{CODEX_TOML_BEGIN}\n"
-        "[mcp_servers.agenthub]\n"
-        'command = "bash"\n'
-        f'args = ["{_escape_toml_str(str(mcp_script))}"]\n'
-        f"{CODEX_TOML_END}\n"
-    )
+    if os.name == "nt":
+        py_exe = str(Path(sys.executable).resolve())
+        block = (
+            f"{CODEX_TOML_BEGIN}\n"
+            "[mcp_servers.agenthub]\n"
+            f'command = "{_escape_toml_str(py_exe)}"\n'
+            'args = ["-m", "agenthub.cli.main", "mcp"]\n'
+            f"{CODEX_TOML_END}\n"
+        )
+    else:
+        block = (
+            f"{CODEX_TOML_BEGIN}\n"
+            "[mcp_servers.agenthub]\n"
+            'command = "bash"\n'
+            f'args = ["{_escape_toml_str(str(mcp_script))}"]\n'
+            f"{CODEX_TOML_END}\n"
+        )
     updated = f"{stripped}\n\n{block}" if stripped else block
     # Validate TOML before replacing so we never corrupt ~/.codex/config.toml
     tomllib.loads(updated)
@@ -566,6 +620,8 @@ def install_codex_plugin(home_dir: Path | None = None) -> dict[str, str]:
     runtime_dir = home / ".codex" / "agenthub"
     _write_runtime_env(runtime_dir, repo_root)
     mcp_script = _write_mcp_wrapper(runtime_dir / "run-mcp.sh", runtime_rel=".")
+    if os.name == "nt":
+        _write_mcp_cmd_wrapper(runtime_dir / "run-mcp.cmd", repo_root)
 
     config_toml = home / ".codex" / "config.toml"
     _upsert_codex_mcp_block(config_toml, mcp_script)
@@ -600,10 +656,14 @@ def install_dsh_plugin(home_dir: Path | None = None) -> dict[str, str]:
     runtime_dir = home / ".dsh" / "agenthub"
     _write_runtime_env(runtime_dir, repo_root)
     mcp_script = _write_mcp_wrapper(runtime_dir / "run-mcp.sh", runtime_rel=".")
+    if os.name == "nt":
+        mcp_cmd = _write_mcp_cmd_wrapper(runtime_dir / "run-mcp.cmd", repo_root)
+    else:
+        mcp_cmd = mcp_script
     shared_skill = _install_shared_skill(home / ".agents" / "skills" / "agenthub", repo_root)
     return {
         "runtime_dir": str(runtime_dir),
-        "mcp_script": str(mcp_script),
+        "mcp_script": str(mcp_cmd),
         "shared_skill": str(shared_skill),
     }
 
@@ -617,12 +677,41 @@ def uninstall_dsh_plugin(home_dir: Path | None = None) -> bool:
     return False
 
 
+# ---------- 4b. GitHub Copilot (`~/.copilot`) ----------
+
+def install_copilot_plugin(home_dir: Path | None = None) -> dict[str, str]:
+    """Install non-invasive GitHub Copilot runtime wrapper + skill (`~/.copilot/skills/agenthub`)."""
+    repo_root = find_repo_root()
+    home = (home_dir or Path.home()).expanduser()
+    runtime_dir = home / ".copilot" / "agenthub"
+    _write_runtime_env(runtime_dir, repo_root)
+    mcp_script = _write_mcp_wrapper(runtime_dir / "run-mcp.sh", runtime_rel=".")
+    mcp_cmd = _write_mcp_cmd_wrapper(runtime_dir / "run-mcp.cmd", repo_root) if os.name == "nt" else mcp_script
+    skill_file = _install_shared_skill(home / ".copilot" / "skills" / "agenthub", repo_root)
+    return {
+        "runtime_dir": str(runtime_dir),
+        "mcp_script": str(mcp_cmd),
+        "skill": str(skill_file),
+    }
+
+
+def uninstall_copilot_plugin(home_dir: Path | None = None) -> bool:
+    home = (home_dir or Path.home()).expanduser()
+    changed = False
+    for p in (home / ".copilot" / "agenthub", home / ".copilot" / "skills" / "agenthub"):
+        if p.exists():
+            shutil.rmtree(p)
+            changed = True
+    return changed
+
+
 # ---------- 5. Universal Background Sync Daemon (macOS launchd / Linux systemd --user) ----------
 
 def _sync_daemon_paths(home: Path) -> dict[str, Path]:
     data_dir = home / ".local" / "share" / "agenthub"
     return {
         "script": data_dir / "run-sync-daemon.sh",
+        "win_script": data_dir / "run-sync-daemon.cmd",
         "log": data_dir / "sync-daemon.log",
         "plist": home / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist",
         "systemd_service": home / ".config" / "systemd" / "user" / "agenthub-sync.service",
@@ -711,6 +800,45 @@ exit 0
             "loaded": loaded,
         }
 
+    if sys_name == "Windows":
+        py_exe = Path(sys.executable).resolve()
+        pyw_exe = py_exe.parent / "pythonw.exe"
+        runner = pyw_exe if pyw_exe.exists() else py_exe
+        win_content = (
+            "@echo off\r\n"
+            "set PYTHONUTF8=1\r\n"
+            f'"{runner}" -m agenthub.cli.main sync-background --limit 10 --timeout 3 --quiet\r\n'
+        )
+        _atomic_write(paths["win_script"], win_content)
+        mins = max(1, (max(30, int(interval_seconds)) + 59) // 60)
+        if load_service and shutil.which("schtasks"):
+            tr_cmd = f'"{runner}" -m agenthub.cli.main sync-background --limit 10 --timeout 3 --quiet'
+            proc = subprocess.run(
+                [
+                    "schtasks",
+                    "/Create",
+                    "/F",
+                    "/SC",
+                    "MINUTE",
+                    "/MO",
+                    str(mins),
+                    "/TN",
+                    SCHTASKS_NAME,
+                    "/TR",
+                    tr_cmd,
+                ],
+                capture_output=True,
+                check=False,
+            )
+            loaded = proc.returncode == 0
+        return {
+            "platform": "windows",
+            "script": str(paths["win_script"]),
+            "service_file": str(paths["win_script"]),
+            "interval_seconds": max(30, int(interval_seconds)),
+            "loaded": loaded,
+        }
+
     # Linux / Unix systemd --user timer
     service_unit = (
         "[Unit]\n"
@@ -784,6 +912,16 @@ def uninstall_sync_daemon(
         paths["systemd_service"].unlink(missing_ok=True)
         changed = True
 
+    if paths["win_script"].exists():
+        if unload_service and platform.system() == "Windows" and shutil.which("schtasks"):
+            subprocess.run(
+                ["schtasks", "/Delete", "/TN", SCHTASKS_NAME, "/F"],
+                capture_output=True,
+                check=False,
+            )
+        paths["win_script"].unlink(missing_ok=True)
+        changed = True
+
     if paths["script"].exists():
         paths["script"].unlink(missing_ok=True)
         changed = True
@@ -805,6 +943,8 @@ def detect_installed_agents(home_dir: Path | None = None) -> list[str]:
         found.append("codex")
     if (home / ".dsh").exists():
         found.append("dsh")
+    if (home / ".copilot").exists():
+        found.append("copilot")
     return found
 
 
@@ -827,6 +967,8 @@ def install_all_plugins(
         results["codex"] = install_codex_plugin(home_dir=home)
     if "dsh" in detected:
         results["dsh"] = install_dsh_plugin(home_dir=home)
+    if "copilot" in detected:
+        results["copilot"] = install_copilot_plugin(home_dir=home)
 
     results["sync-daemon"] = install_sync_daemon(
         home_dir=home,
@@ -847,6 +989,7 @@ def uninstall_all_plugins(
         "claude-code": uninstall_claude_code_plugin(home_dir=home),
         "codex": uninstall_codex_plugin(home_dir=home),
         "dsh": uninstall_dsh_plugin(home_dir=home),
+        "copilot": uninstall_copilot_plugin(home_dir=home),
         "sync-daemon": uninstall_sync_daemon(home_dir=home, unload_service=unload_service),
     }
     shared_skill = home / ".agents" / "skills" / "agenthub"
@@ -884,8 +1027,8 @@ def collect_plugin_doctor(
     cs_data = _read_json_dict(home / ".claude" / "settings.json")
     cs_hooks = cs_data.get("hooks") if isinstance(cs_data.get("hooks"), dict) else {}
     claude_hooks_ok = (
-        CLAUDE_HOOK_MARKER in json.dumps(cs_hooks.get("SessionStart", []))
-        and CLAUDE_HOOK_MARKER in json.dumps(cs_hooks.get("Stop", []))
+        any(_is_claude_agenthub_hook_cmd(json.dumps(e)) for e in cs_hooks.get("SessionStart", []))
+        and any(_is_claude_agenthub_hook_cmd(json.dumps(e)) for e in cs_hooks.get("Stop", []))
     )
     claude_skill_ok = (home / ".claude" / "skills" / "agenthub" / "SKILL.md").exists()
 
@@ -901,15 +1044,33 @@ def collect_plugin_doctor(
     codex_skill_ok = (home / ".codex" / "skills" / "agenthub" / "SKILL.md").exists()
 
     # DSH & shared skill status
-    dsh_wrapper_ok = (home / ".dsh" / "agenthub" / "run-mcp.sh").exists()
+    dsh_wrapper_ok = (
+        (home / ".dsh" / "agenthub" / "run-mcp.cmd").exists()
+        if os.name == "nt"
+        else (home / ".dsh" / "agenthub" / "run-mcp.sh").exists()
+    )
     shared_skill_ok = (home / ".agents" / "skills" / "agenthub" / "SKILL.md").exists()
+
+    # GitHub Copilot status
+    copilot_wrapper_ok = (
+        (home / ".copilot" / "agenthub" / "run-mcp.cmd").exists()
+        if os.name == "nt"
+        else (home / ".copilot" / "agenthub" / "run-mcp.sh").exists()
+    )
+    copilot_skill_ok = (home / ".copilot" / "skills" / "agenthub" / "SKILL.md").exists()
 
     # Background sync daemon status
     daemon_paths = _sync_daemon_paths(home)
-    daemon_installed = (
-        daemon_paths["script"].exists()
-        and (daemon_paths["plist"].exists() or daemon_paths["systemd_timer"].exists())
-    )
+    sys_name = platform.system()
+    if sys_name == "Windows":
+        daemon_installed = daemon_paths["win_script"].exists()
+        daemon_service_file = daemon_paths["win_script"]
+    elif sys_name == "Darwin":
+        daemon_installed = daemon_paths["script"].exists() and daemon_paths["plist"].exists()
+        daemon_service_file = daemon_paths["plist"]
+    else:
+        daemon_installed = daemon_paths["script"].exists() and daemon_paths["systemd_timer"].exists()
+        daemon_service_file = daemon_paths["systemd_timer"]
 
     health: dict[str, Any] | None = None
     health_error: str | None = None
@@ -958,11 +1119,14 @@ def collect_plugin_doctor(
                 "mcp_wrapper": dsh_wrapper_ok,
                 "shared_skill": shared_skill_ok,
             },
+            "copilot": {
+                "installed": copilot_wrapper_ok and copilot_skill_ok,
+                "mcp_wrapper": copilot_wrapper_ok,
+                "skill": copilot_skill_ok,
+            },
             "sync-daemon": {
                 "installed": daemon_installed,
-                "service_file": str(
-                    daemon_paths["plist"] if platform.system() == "Darwin" else daemon_paths["systemd_timer"]
-                ),
+                "service_file": str(daemon_service_file),
             },
         },
     }

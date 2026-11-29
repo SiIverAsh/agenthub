@@ -6,6 +6,7 @@ from pathlib import Path
 from agenthub.adapters.antigravity import AntigravityAdapter
 from agenthub.adapters.claude_code import ClaudeCodeAdapter
 from agenthub.adapters.codex import CodexAdapter
+from agenthub.adapters.copilot import CopilotAdapter
 from agenthub.adapters.dsh import DshAdapter
 from agenthub.adapters.generic import load_generic_file
 
@@ -552,3 +553,191 @@ def test_generic_inline_markdown_and_mapping_tree_order(tmp_path: Path):
     js_sessions = load_generic_file(js, agent="deepseek")
     assert len(js_sessions) == 1
     assert [t.text for t in js_sessions[0].turns] == ["First prompt", "Second prompt", "Final answer"]
+
+
+def test_copilot_adapter_parses_session_state_store_db_and_vscode_deltas(tmp_path: Path):
+    import sqlite3
+
+    cop_dir = tmp_path / ".copilot"
+    repo_dir = tmp_path / "code" / "candidates_match"
+    repo_dir.mkdir(parents=True)
+
+    # 1. Seed ~/.copilot/data.db with parent link + checkpoint commits + repo metadata
+    cop_dir.mkdir(parents=True)
+    conn_data = sqlite3.connect(str(cop_dir / "data.db"))
+    conn_data.executescript(
+        """
+        CREATE TABLE projects (id TEXT PRIMARY KEY, main_repo_path TEXT, github_owner TEXT, github_repo TEXT);
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, forked_from_session_id TEXT, is_running INTEGER);
+        CREATE TABLE workspaces (
+            id TEXT PRIMARY KEY, session_id TEXT, project_id TEXT,
+            branch TEXT, name TEXT, source_path TEXT, creator_session_id TEXT
+        );
+        CREATE TABLE session_checkpoints (session_id TEXT, commit_sha TEXT, created_at TEXT);
+        """
+    )
+    conn_data.execute(
+        "INSERT INTO projects VALUES ('p1', ?, 'SiIverAsh', 'candidates_match')",
+        (str(repo_dir),),
+    )
+    conn_data.execute(
+        "INSERT INTO sessions VALUES ('cp-sess-1', '优化候选人匹配排序', 'cp-parent-0', 0)"
+    )
+    conn_data.execute(
+        "INSERT INTO workspaces VALUES ('w1', 'cp-sess-1', 'p1', 'feat/rank-v2', 'New session', NULL, NULL)"
+    )
+    conn_data.execute(
+        "INSERT INTO session_checkpoints VALUES ('cp-sess-1', '1111111111aaaa', '2026-11-28T01:00:00Z')"
+    )
+    conn_data.execute(
+        "INSERT INTO session_checkpoints VALUES ('cp-sess-1', '2222222222bbbb', '2026-11-28T01:10:00Z')"
+    )
+    conn_data.commit()
+    conn_data.close()
+
+    # 2. Seed ~/.copilot/session-state/cp-sess-1/ (with Windows \\?\ prefix in workspace.yaml)
+    s1_dir = cop_dir / "session-state" / "cp-sess-1"
+    s1_dir.mkdir(parents=True)
+    (s1_dir / "workspace.yaml").write_text(
+        f"id: cp-sess-1\ncwd: \\\\?\\{repo_dir}\nrepository: SiIverAsh/candidates_match\n"
+        "host_type: github\nname: New session\ncreated_at: 2026-11-28T01:00:00Z\n",
+        encoding="utf-8",
+    )
+    events = [
+        {
+            "type": "session.start",
+            "timestamp": "2026-11-28T01:00:00Z",
+            "data": {"sessionId": "cp-sess-1", "selectedModel": "gemini-4-carbon"},
+        },
+        {
+            "type": "user.message",
+            "timestamp": "2026-11-28T01:01:00Z",
+            "data": {"content": "按经历时间重叠优先排序并修复置信度倒挂"},
+        },
+        {
+            "type": "tool.execution_start",
+            "timestamp": "2026-11-28T01:02:00Z",
+            "data": {
+                "toolName": "edit",
+                "arguments": {"path": str(repo_dir / "src" / "matcher.ts")},
+            },
+        },
+        {
+            "type": "assistant.message",
+            "timestamp": "2026-11-28T01:03:00Z",
+            "data": {"model": "gemini-4-carbon", "content": "已完成方案二排序与测试。"},
+        },
+    ]
+    (s1_dir / "events.jsonl").write_text(
+        "\n".join(json.dumps(e, ensure_ascii=False) for e in events) + "\n",
+        encoding="utf-8",
+    )
+
+    # 3. Seed ~/.copilot/session-store.db fallback session (not in session-state)
+    conn_store = sqlite3.connect(str(cop_dir / "session-store.db"))
+    conn_store.executescript(
+        """
+        CREATE TABLE sessions (
+            id TEXT PRIMARY KEY, cwd TEXT, repository TEXT, host_type TEXT,
+            branch TEXT, summary TEXT, created_at TEXT, updated_at TEXT
+        );
+        CREATE TABLE turns (
+            id INTEGER PRIMARY KEY, session_id TEXT, turn_index INTEGER,
+            user_message TEXT, assistant_response TEXT, timestamp TEXT
+        );
+        CREATE TABLE session_files (
+            id INTEGER PRIMARY KEY, session_id TEXT, file_path TEXT
+        );
+        """
+    )
+    conn_store.execute(
+        "INSERT INTO sessions VALUES ('cp-store-only', ?, 'SiIverAsh/candidates_match', 'github', 'main', '历史归档会话', '2026-11-20T08:00:00Z', '2026-11-20T08:05:00Z')",
+        (str(repo_dir),),
+    )
+    conn_store.execute(
+        "INSERT INTO turns VALUES (1, 'cp-store-only', 0, '检查导入去重逻辑', '重复记录已归入 duplicates。', '2026-11-20T08:01:00Z')"
+    )
+    conn_store.execute(
+        "INSERT INTO session_files VALUES (1, 'cp-store-only', ?)",
+        (str(repo_dir / "src" / "importer.ts"),),
+    )
+    conn_store.commit()
+    conn_store.close()
+
+    # 4. Seed VS Code workspaceStorage/*/chatSessions/*.jsonl delta log
+    vs_root = tmp_path / "vscode_ws"
+    ws_hash = vs_root / "hash123" / "chatSessions"
+    ws_hash.mkdir(parents=True)
+    (ws_hash.parent / "workspace.json").write_text(
+        json.dumps({"folder": repo_dir.as_uri()}),
+        encoding="utf-8",
+    )
+    delta_lines = [
+        {
+            "kind": 0,
+            "v": {
+                "version": 3,
+                "sessionId": "vs-chat-1",
+                "creationDate": 1795000000000,
+                "requests": [],
+            },
+        },
+        {"kind": 1, "k": ["customTitle"], "v": "排查配置未生效"},
+        {
+            "kind": 2,
+            "k": ["requests"],
+            "v": [
+                {
+                    "requestId": "r1",
+                    "timestamp": 1795000001000,
+                    "responseTimestamp": 1795000005000,
+                    "modelId": "copilot/claude-sonnet-4",
+                    "message": {"text": "看一下 settings 为什么没有生效"},
+                    "response": [],
+                }
+            ],
+        },
+        {
+            "kind": 2,
+            "k": ["requests", 0, "response"],
+            "v": [
+                {"kind": "thinking", "value": "internal"},
+                {"value": "已定位环境变量覆盖顺序问题。"},
+            ],
+        },
+    ]
+    (ws_hash / "vs-chat-1.jsonl").write_text(
+        "\n".join(json.dumps(d, ensure_ascii=False) for d in delta_lines) + "\n",
+        encoding="utf-8",
+    )
+
+    adapter = CopilotAdapter(copilot_dir=cop_dir, vscode_storage_dirs=[vs_root])
+    scanned = adapter.scan(project_filter=repo_dir)
+    by_id = {s.source_session_id: s for s in scanned}
+    assert set(by_id.keys()) == {"cp-sess-1", "cp-store-only", "vs-chat-1"}
+
+    s1 = by_id["cp-sess-1"]
+    assert s1.agent == "copilot"
+    assert s1.title == "优化候选人匹配排序"
+    assert s1.cwd == str(repo_dir)
+    assert s1.branch == "feat/rank-v2"
+    assert s1.remote_hint == "https://github.com/SiIverAsh/candidates_match"
+    assert s1.parent_refs == ["cp-parent-0"]
+    assert s1.start_commit == "1111111111"
+    assert s1.end_commit == "2222222222"
+    assert s1.files == ["src/matcher.ts"]
+    assert len(s1.turns) == 2
+
+    s2 = by_id["cp-store-only"]
+    assert s2.title == "历史归档会话"
+    assert s2.files == ["src/importer.ts"]
+
+    s3 = by_id["vs-chat-1"]
+    assert s3.title == "排查配置未生效"
+    assert s3.turns[0].text == "看一下 settings 为什么没有生效"
+    assert s3.turns[1].text == "已定位环境变量覆盖顺序问题。"
+    assert s3.turns[1].model == "copilot/claude-sonnet-4"
+
+    single = adapter.scan_single("cp-sess-1")
+    assert single is not None and single.title == "优化候选人匹配排序"
+

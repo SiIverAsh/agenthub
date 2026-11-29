@@ -577,6 +577,13 @@ def run_mcp_stdio(
     stdout: TextIO | None = None,
 ) -> None:
     """Run line-delimited JSON-RPC loop over stdio."""
+    if os.name == "nt":
+        for flag, stream in ((stdin, sys.stdin), (stdout, sys.stdout)):
+            if flag is None and hasattr(stream, "reconfigure"):
+                try:
+                    stream.reconfigure(encoding="utf-8", errors="replace")
+                except Exception:
+                    pass
     in_stream = stdin or sys.stdin
     out_stream = stdout or sys.stdout
     handler = MCPHandler(cfg, local_db=local_db)

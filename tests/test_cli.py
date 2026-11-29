@@ -31,7 +31,10 @@ def test_config_escape_newlines_and_0600_permissions(tmp_path: Path):
     )
     save_client_config(cfg)
     mode = stat.S_IMODE(cfg_path.stat().st_mode)
-    assert mode == 0o600
+    if os.name == "nt":
+        assert (mode & stat.S_IREAD) and (mode & stat.S_IWRITE)
+    else:
+        assert mode == 0o600
     loaded = load_client_config(cfg_path)
     assert loaded.token == "aghub_line1\nline2"
     assert loaded.host_id == 'Mac"Book'

@@ -10,6 +10,8 @@ const AGENTS = {
   antigravity: { label: 'Antigravity', icon: '✦', color: '#818cf8', stroke: '#c7d2fe', haloColor: '#6366f1', textColor: '#a5b4fc' },
   codex:       { label: 'Codex',       icon: '◈', color: '#34d399', stroke: '#a7f3d0', haloColor: '#10b981', textColor: '#6ee7b7' },
   'claude-code': { label: 'Claude Code', icon: '◆', color: '#fb923c', stroke: '#fed7aa', haloColor: '#f97316', textColor: '#fdba74' },
+  copilot:     { label: 'Copilot',     icon: '⌘', color: '#4ade80', stroke: '#bbf7d0', haloColor: '#22c55e', textColor: '#86efac' },
+  'github-copilot': { label: 'Copilot', icon: '⌘', color: '#4ade80', stroke: '#bbf7d0', haloColor: '#22c55e', textColor: '#86efac' },
   deepseek:    { label: 'DeepSeek',    icon: '◉', color: '#38bdf8', stroke: '#bae6fd', haloColor: '#0ea5e9', textColor: '#7dd3fc' },
   dsh:         { label: 'DeepSeek',    icon: '◉', color: '#38bdf8', stroke: '#bae6fd', haloColor: '#0ea5e9', textColor: '#7dd3fc' },
 };

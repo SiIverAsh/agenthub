@@ -15,8 +15,9 @@ from agenthub.adapters.base import BaseAdapter, ScannedSession, derive_title
 from agenthub.models import TranscriptTurn
 
 _USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>")
-_FILE_URL_RE = re.compile(r"file://(/[^)\s\"'#]+)")
+_FILE_URL_RE = re.compile(r"file://(/[^)\s\"'#]+|[A-Za-z]:[^)\s\"'#]+)")
 _ABS_PATH_RE = re.compile(r"(/(?:Users|home|data|workspace|opt|srv|Volumes|mnt|root|tmp|var|private)/[^\s\"'`,;)]+)")
+_WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
 _SUBAGENT_CID_RE = re.compile(r'"conversationId"\s*:\s*"([0-9a-fA-F-]{16,})"')
 
 
@@ -36,7 +37,7 @@ def _decode_file_uri(uri: str) -> str | None:
         decoded = unquote(uri[len("file://localhost") :])
     elif uri.startswith("file://"):
         decoded = unquote(uri[len("file://") :])
-    elif uri.startswith("/"):
+    elif uri.startswith("/") or _WIN_DRIVE_RE.match(uri):
         decoded = unquote(uri)
     else:
         return None
@@ -168,13 +169,17 @@ def _infer_workspace_from_paths(paths: list[str], known_roots: list[Path]) -> st
     counts: Counter[str] = Counter()
     for raw in paths:
         decoded = unquote(raw)
+        norm_dec = decoded.replace("\\", "/")
         # Skip internal Antigravity brain / builtin / config paths when inferring user project
-        if "/.gemini/antigravity/" in decoded or "/.gemini/config/" in decoded:
+        if "/.gemini/antigravity/" in norm_dec or "/.gemini/config/" in norm_dec:
             continue
         matched = False
+        dec_cmp = norm_dec.rstrip("/").lower() if os.name == "nt" else norm_dec.rstrip("/")
         for kr in known_roots:
             kr_str = str(kr)
-            if decoded == kr_str or decoded.startswith(kr_str + "/"):
+            kr_norm = kr_str.replace("\\", "/").rstrip("/")
+            kr_cmp = kr_norm.lower() if os.name == "nt" else kr_norm
+            if dec_cmp == kr_cmp or dec_cmp.startswith(kr_cmp + "/"):
                 counts[kr_str] += 4
                 matched = True
                 break
@@ -373,7 +378,7 @@ class AntigravityAdapter(BaseAdapter):
                                 val = args.get(key)
                                 if isinstance(val, str):
                                     clean_p = unquote(val.strip().strip('"'))
-                                    if clean_p.startswith("/"):
+                                    if clean_p.startswith("/") or _WIN_DRIVE_RE.match(clean_p):
                                         touched_paths.append(clean_p)
                             cmd = args.get("CommandLine")
                             if isinstance(cmd, str):
@@ -405,15 +410,20 @@ class AntigravityAdapter(BaseAdapter):
         # Deduplicate touched files relative to workspace when possible
         files: list[str] = []
         seen_f: set[str] = set()
+        cwd_norm = cwd.replace("\\", "/").rstrip("/") if cwd else ""
+        cwd_cmp = cwd_norm.lower() if (cwd_norm and os.name == "nt") else cwd_norm
         for tp in touched_paths:
             decoded = unquote(tp)
-            if "/.gemini/antigravity/" in decoded or "/.gemini/config/" in decoded:
+            norm_dec = decoded.replace("\\", "/")
+            if "/.gemini/antigravity/" in norm_dec or "/.gemini/config/" in norm_dec:
                 continue
             rel = decoded
-            if cwd and decoded.startswith(cwd + "/"):
-                rel = decoded[len(cwd) + 1 :]
-            elif cwd and decoded == cwd:
-                continue
+            if cwd_norm:
+                dec_cmp = norm_dec.rstrip("/").lower() if os.name == "nt" else norm_dec.rstrip("/")
+                if dec_cmp == cwd_cmp:
+                    continue
+                if dec_cmp.startswith(cwd_cmp + "/"):
+                    rel = norm_dec[len(cwd_norm) + 1 :]
             if rel and rel not in seen_f and len(rel) < 200:
                 seen_f.add(rel)
                 files.append(rel)

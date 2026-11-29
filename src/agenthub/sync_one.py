@@ -11,6 +11,7 @@ from agenthub.adapters import (
     AntigravityAdapter,
     ClaudeCodeAdapter,
     CodexAdapter,
+    CopilotAdapter,
 )
 from agenthub.adapters.base import ScannedSession, scanned_to_push_item
 from agenthub.config import ClientConfig, is_path_excluded
@@ -79,6 +80,12 @@ def _scan_single_session(
         )
     if agent == "codex":
         return CodexAdapter().scan_single(
+            session_id=session_id,
+            transcript_path=transcript_path,
+            cwd_hint=cwd_hint,
+        )
+    if agent in ("copilot", "github-copilot"):
+        return CopilotAdapter().scan_single(
             session_id=session_id,
             transcript_path=transcript_path,
             cwd_hint=cwd_hint,

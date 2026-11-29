@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from functools import lru_cache
 import hashlib
 import json
 import re
 import subprocess
-from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -71,6 +73,8 @@ def _run_git(cwd: Path, *args: str, timeout: float = 3.0) -> str | None:
             cwd=str(cwd),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             check=False,
         )
@@ -127,6 +131,73 @@ def _dir_project_id(key: str) -> str:
     return f"dir:{digest}"
 
 
+def _find_git_marker_dir(start: Path) -> Path | None:
+    cur = start if start.is_dir() else start.parent
+    for cand in (cur, *cur.parents):
+        try:
+            if (cand / ".git").exists():
+                return cand
+        except OSError:
+            break
+    return None
+
+
+def _git_state_fingerprint(marker_dir: Path) -> tuple[int, int, int]:
+    dot_git = marker_dir / ".git"
+    m_head = m_cfg = m_packed = 0
+    try:
+        if dot_git.is_file():
+            raw = dot_git.read_text(encoding="utf-8", errors="replace").strip()
+            if raw.lower().startswith("gitdir:"):
+                gdir = (marker_dir / raw.split(":", 1)[1].strip()).resolve()
+            else:
+                gdir = dot_git
+        else:
+            gdir = dot_git
+        head_f = gdir / "HEAD"
+        if head_f.exists():
+            m_head = head_f.stat().st_mtime_ns
+            ref_txt = head_f.read_text(encoding="utf-8", errors="replace").strip()
+            if ref_txt.startswith("ref:"):
+                ref_rel = ref_txt.split(":", 1)[1].strip()
+                for base in (gdir, gdir.parent.parent):
+                    rf = base / ref_rel
+                    if rf.exists():
+                        m_head ^= rf.stat().st_mtime_ns
+                        break
+        for cfg_cand in (gdir / "config", gdir.parent.parent / "config"):
+            if cfg_cand.exists():
+                m_cfg = cfg_cand.stat().st_mtime_ns
+                break
+        for pk_cand in (gdir / "packed-refs", gdir.parent.parent / "packed-refs"):
+            if pk_cand.exists():
+                m_packed = pk_cand.stat().st_mtime_ns
+                break
+    except OSError:
+        pass
+    return (m_head, m_cfg, m_packed)
+
+
+@lru_cache(maxsize=256)
+def _cached_git_repo_meta(
+    marker_dir_str: str,
+    _fingerprint: tuple[int, int, int],
+) -> tuple[str, str | None, str, str | None, str | None] | None:
+    marker = Path(marker_dir_str)
+    toplevel_str = _run_git(marker, "rev-parse", "--show-toplevel")
+    if not toplevel_str:
+        return None
+    repo_root = Path(toplevel_str).resolve()
+    remote_raw = _detect_git_remote(repo_root)
+    branch = _run_git(repo_root, "rev-parse", "--abbrev-ref", "HEAD") or "main"
+    if branch == "HEAD":
+        branch = "detached"
+    head_commit = _run_git(repo_root, "rev-parse", "--short=10", "HEAD")
+    root_commits_raw = _run_git(repo_root, "rev-list", "--max-parents=0", "HEAD")
+    root_commit = root_commits_raw.splitlines()[0].strip() if root_commits_raw else None
+    return (str(repo_root), remote_raw, branch, head_commit, root_commit)
+
+
 def resolve_project_anchor(
     path: Path | str | None,
     fallback_name: str = "unassigned",
@@ -160,17 +231,17 @@ def resolve_project_anchor(
     if resolved.exists():
         # Check explicit anchor in the target directory itself first
         local_explicit = _read_anchor_file(resolved)
-        toplevel_str = _run_git(resolved, "rev-parse", "--show-toplevel")
-        if toplevel_str:
-            repo_root = Path(toplevel_str).resolve()
-            remote_raw = _detect_git_remote(repo_root) or remote_hint
+        marker_dir = _find_git_marker_dir(resolved)
+        git_meta = (
+            _cached_git_repo_meta(str(marker_dir), _git_state_fingerprint(marker_dir))
+            if marker_dir
+            else None
+        )
+        if git_meta:
+            repo_root_str, detected_remote, branch, head_commit, root_commit = git_meta
+            repo_root = Path(repo_root_str)
+            remote_raw = detected_remote or remote_hint
             norm_remote = normalize_remote_url(remote_raw)
-            branch = _run_git(repo_root, "rev-parse", "--abbrev-ref", "HEAD") or "main"
-            if branch == "HEAD":
-                branch = "detached"
-            head_commit = _run_git(repo_root, "rev-parse", "--short=10", "HEAD")
-            root_commits_raw = _run_git(repo_root, "rev-list", "--max-parents=0", "HEAD")
-            root_commit = root_commits_raw.splitlines()[0].strip() if root_commits_raw else None
 
             # Allow explicit subdir .agenthub-project inside a monorepo to override repo root identity
             if local_explicit and resolved != repo_root:
@@ -290,6 +361,8 @@ def _format_untracked_file_diff(repo_root: Path, rel_path: str) -> str | None:
             cwd=str(repo_root),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=3.0,
             check=False,
         )
@@ -352,6 +425,51 @@ def capture_dirty_patch(path: Path | str, max_bytes: int = MAX_PATCH_BYTES) -> s
     return diff
 
 
+@lru_cache(maxsize=256)
+def _cached_verified_ref(
+    repo_dir_str: str,
+    branch: str,
+    _fingerprint: tuple[int, int, int],
+) -> bool:
+    return bool(_run_git(Path(repo_dir_str), "rev-parse", "--verify", "--quiet", branch))
+
+
+@lru_cache(maxsize=256)
+def _cached_recent_commits(
+    repo_dir_str: str,
+    ref: str,
+    _fingerprint: tuple[int, int, int],
+) -> tuple[tuple[int, str], ...]:
+    raw = _run_git(Path(repo_dir_str), "log", "-n", "1000", "--format=%ct:%H", ref)
+    if not raw:
+        return ()
+    entries: list[tuple[int, str]] = []
+    for ln in raw.splitlines():
+        if ":" not in ln:
+            continue
+        ts_str, sha = ln.split(":", 1)
+        try:
+            entries.append((int(ts_str.strip()), sha.strip()[:10]))
+        except ValueError:
+            continue
+    return tuple(entries)
+
+
+def _parse_iso_epoch(iso_timestamp: str) -> float | None:
+    s = iso_timestamp.strip()
+    if not s:
+        return None
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
 def infer_commit_at_time(
     path: Path | str | None,
     iso_timestamp: str | None,
@@ -363,11 +481,26 @@ def infer_commit_at_time(
     target = Path(path).expanduser()
     if not target.exists():
         return None
+    marker_dir = _find_git_marker_dir(target)
+    if marker_dir is None:
+        return None
+    fp = _git_state_fingerprint(marker_dir)
 
     ref = "HEAD"
     if branch and branch not in ("detached", "HEAD"):
-        if _run_git(target, "rev-parse", "--verify", "--quiet", branch):
+        if _cached_verified_ref(str(marker_dir), branch, fp):
             ref = branch
+
+    epoch = _parse_iso_epoch(iso_timestamp)
+    if epoch is not None:
+        for cand_ref in ((ref, "HEAD") if ref != "HEAD" else ("HEAD",)):
+            commits = _cached_recent_commits(str(marker_dir), cand_ref, fp)
+            if commits and (len(commits) < 1000 or epoch >= commits[-1][0]):
+                for cts, short_sha in commits:
+                    if cts <= epoch:
+                        return short_sha
+                if len(commits) < 1000:
+                    continue
 
     sha = _run_git(target, "rev-list", "-n", "1", f"--before={iso_timestamp}", ref)
     if not sha and ref != "HEAD":

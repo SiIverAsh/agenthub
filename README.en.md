@@ -60,6 +60,7 @@ Grouped by **project**, it automatically collects, redacts, and organizes conver
 | **Antigravity** | Yes | Yes | Includes sidebar & global-bar MCP App UI, `SessionStart`/`Stop` hooks, rules, and Skill |
 | **Claude Code** | Yes | Yes | Full support for `subagents/` archiving and parent-child linking; MCP + Hooks + Skill |
 | **Codex CLI** | Yes | Yes | Installs MCP + Skill while preserving your existing `notify` and other settings |
+| **GitHub Copilot** | Yes | Yes | Scans Copilot CLI / Desktop App (`~/.copilot`) and VS Code Copilot Chat (`chatSessions`); parent links, checkpoint commits, and Skill |
 | **DeepSeek Harness (`dsh`)** | Yes | Yes | Configures MCP wrapper + shared Skill without overwriting your `AGENTS.md` |
 | **DeepSeek / ChatGPT Web & Others** | File Import | — | Import `.md` / `.json` / `.jsonl` exports via `aghub import-file` |
 
@@ -86,7 +87,7 @@ Open **`http://127.0.0.1:8765`** in your browser to explore the `paper_draft` de
 In another terminal, run a read-only dry scan:
 
 ```bash
-uv run aghub scan --agents antigravity,codex,claude-code,dsh
+uv run aghub scan --agents antigravity,codex,claude-code,dsh,copilot
 ```
 
 This scans local assistant histories and prints a summary in your terminal showing:

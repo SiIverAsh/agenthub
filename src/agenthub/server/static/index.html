@@ -21,6 +21,7 @@
       --agent-antigravity: #a371f7; /* Antigravity - 紫色 */
       --agent-claude: #f0883e; /* Claude / Claude Code - 橙色 */
       --agent-deepseek: #58a6ff; /* DeepSeek - 蓝色 */
+      --agent-copilot: #3fb950; /* GitHub Copilot - 绿色 */
       --agent-codex: #ffffff; /* Codex - 白色节点 */
       --agent-codex-stroke: #0d1117;
       --agent-codex-text: #ffffff;
@@ -60,6 +61,7 @@
       --agent-antigravity: #8250df;
       --agent-claude: #c65307;
       --agent-deepseek: #0969da;
+      --agent-copilot: #1a7f37;
       --agent-codex: #ffffff;
       --agent-codex-stroke: #57606a;
       --agent-codex-text: #24292f;
@@ -755,6 +757,7 @@
             <span class="legend-item"><span class="agent-dot" style="background:var(--agent-codex);border-color:var(--agent-codex-dot-border)"></span>Codex</span>
             <span class="legend-item"><span class="agent-dot" style="background:var(--agent-antigravity)"></span>Antigravity</span>
             <span class="legend-item"><span class="agent-dot" style="background:var(--agent-claude)"></span>Claude</span>
+            <span class="legend-item"><span class="agent-dot" style="background:var(--agent-copilot)"></span>Copilot</span>
             <span class="legend-item"><span class="agent-dot" style="background:var(--agent-deepseek)"></span>DeepSeek</span>
             <span class="legend-item"><span class="agent-dot" style="background:var(--agent-grok)"></span>Grok</span>
           </div>
@@ -938,6 +941,24 @@
         stroke: 'var(--agent-codex-stroke)',
         dotBorder: 'var(--agent-codex-dot-border)',
       },
+      'copilot': {
+        label: 'Copilot',
+        icon: '⌘',
+        color: 'var(--agent-copilot)',
+        textColor: 'var(--agent-copilot)',
+        haloColor: 'var(--agent-copilot)',
+        stroke: 'var(--bg)',
+        dotBorder: 'transparent',
+      },
+      'github-copilot': {
+        label: 'Copilot',
+        icon: '⌘',
+        color: 'var(--agent-copilot)',
+        textColor: 'var(--agent-copilot)',
+        haloColor: 'var(--agent-copilot)',
+        stroke: 'var(--bg)',
+        dotBorder: 'transparent',
+      },
       'grok': {
         label: 'Grok',
         icon: '⊘',
@@ -993,6 +1014,7 @@
       if (norm.startsWith('codex')) return Object.assign({}, AGENT_META['codex'], { label: raw });
       if (norm.startsWith('antigravity')) return Object.assign({}, AGENT_META['antigravity'], { label: raw });
       if (norm.startsWith('deepseek') || norm === 'dsh') return Object.assign({}, AGENT_META['deepseek'], { label: raw });
+      if (norm.includes('copilot')) return Object.assign({}, AGENT_META['copilot'], { label: raw });
       if (norm.startsWith('grok')) return Object.assign({}, AGENT_META['grok'], { label: raw });
       return Object.assign({}, AGENT_META['generic'], { label: raw || 'Agent' });
     }

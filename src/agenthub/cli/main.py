@@ -51,12 +51,14 @@ from agenthub.plugin_ops import (
     install_antigravity_plugin,
     install_claude_code_plugin,
     install_codex_plugin,
+    install_copilot_plugin,
     install_dsh_plugin,
     install_sync_daemon,
     uninstall_all_plugins,
     uninstall_antigravity_plugin,
     uninstall_claude_code_plugin,
     uninstall_codex_plugin,
+    uninstall_copilot_plugin,
     uninstall_dsh_plugin,
     uninstall_sync_daemon,
 )
@@ -935,6 +937,10 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
             res = install_dsh_plugin(home_dir=home_dir)
             print(f"Installed DSH integration: {res['mcp_script']} + shared skill")
             return 0
+        if target == "copilot":
+            res = install_copilot_plugin(home_dir=home_dir)
+            print(f"Installed GitHub Copilot integration: {res['mcp_script']} + skill")
+            return 0
         if target == "sync-daemon":
             res = install_sync_daemon(
                 home_dir=home_dir,
@@ -961,6 +967,8 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
             removed = uninstall_codex_plugin(home_dir=home_dir)
         elif target == "dsh":
             removed = uninstall_dsh_plugin(home_dir=home_dir)
+        elif target == "copilot":
+            removed = uninstall_copilot_plugin(home_dir=home_dir)
         elif target == "sync-daemon":
             removed = uninstall_sync_daemon(home_dir=home_dir, unload_service=not args.no_load)
         else:
@@ -995,11 +1003,13 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
         cc = integ["claude-code"]
         cx = integ["codex"]
         ds = integ["dsh"]
+        cp = integ.get("copilot", {"installed": False, "mcp_wrapper": False, "skill": False})
         sd = integ["sync-daemon"]
         print(f"Antigravity   : {'installed' if ag['installed'] else 'not installed'} ({ag['dir']})")
         print(f"Claude Code   : {'installed' if cc['installed'] else 'partial/missing'} (mcp={cc['mcp']}, hooks={cc['hooks']}, skill={cc['skill']})")
         print(f"Codex CLI     : {'installed' if cx['installed'] else 'partial/missing'} (mcp={cx['mcp']}, skill={cx['skill']})")
         print(f"DeepSeek DSH  : {'installed' if ds['installed'] else 'partial/missing'} (wrapper={ds['mcp_wrapper']}, shared_skill={ds['shared_skill']})")
+        print(f"GH Copilot    : {'installed' if cp['installed'] else 'partial/missing'} (wrapper={cp['mcp_wrapper']}, skill={cp['skill']})")
         print(f"Sync Daemon   : {'installed' if sd['installed'] else 'not installed'} ({sd['service_file']})")
         return 0
 
@@ -1048,7 +1058,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # scan
     p_scan = sub.add_parser("scan", help="Read-only local scan of agent histories with redaction preview")
-    p_scan.add_argument("--agents", default="antigravity,codex,claude-code,dsh", help="Comma-separated adapters")
+    p_scan.add_argument("--agents", default="antigravity,codex,claude-code,dsh,copilot", help="Comma-separated adapters")
     p_scan.add_argument("--project", default=None, help="Filter or anchor to a specific project path")
     p_scan.add_argument("--host-id", default=None, help="Override host ID")
     p_scan.add_argument("--limit", type=int, default=50, help="Max sessions per agent (0 for unlimited)")
@@ -1059,7 +1069,7 @@ def build_parser() -> argparse.ArgumentParser:
     # push
     p_push = sub.add_parser("push", help="Scan, redact client-side, and idempotently push sessions")
     _add_conn_flags(p_push)
-    p_push.add_argument("--agents", default="antigravity,codex,claude-code,dsh", help="Comma-separated adapters")
+    p_push.add_argument("--agents", default="antigravity,codex,claude-code,dsh,copilot", help="Comma-separated adapters")
     p_push.add_argument("--project", default=None, help="Filter or anchor to a specific project path")
     p_push.add_argument("--host-id", default=None, help="Override host ID")
     p_push.add_argument("--limit", type=int, default=50, help="Max sessions per agent (0 for unlimited)")
@@ -1214,7 +1224,7 @@ def build_parser() -> argparse.ArgumentParser:
     # sync-background
     p_sb = sub.add_parser("sync-background", help="Fail-open periodic incremental sync across all agents + outbox")
     _add_conn_flags(p_sb)
-    p_sb.add_argument("--agents", default="antigravity,codex,claude-code,dsh")
+    p_sb.add_argument("--agents", default="antigravity,codex,claude-code,dsh,copilot")
     p_sb.add_argument("--limit", type=int, default=10)
     p_sb.add_argument("--data-dir", default=None)
     p_sb.add_argument("--timeout", type=float, default=3.0)
@@ -1222,9 +1232,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_sb.set_defaults(func=_cmd_sync_background)
 
     # hook
-    p_hk = sub.add_parser("hook", help="Fail-open lifecycle hook entrypoint for Antigravity / Claude Code / Codex")
+    p_hk = sub.add_parser("hook", help="Fail-open lifecycle hook entrypoint for Antigravity / Claude Code / Codex / Copilot")
     p_hk.add_argument("event", choices=["session-start", "stop"], help="Hook lifecycle event")
-    p_hk.add_argument("--agent", choices=["antigravity", "claude-code", "codex"], default="antigravity")
+    p_hk.add_argument("--agent", choices=["antigravity", "claude-code", "codex", "copilot"], default="antigravity")
     p_hk.add_argument("--local-db", action="store_true")
     p_hk.add_argument("--data-dir", default=None)
     p_hk.add_argument("--timeout", type=float, default=1.5)
@@ -1234,7 +1244,7 @@ def build_parser() -> argparse.ArgumentParser:
     # plugin
     p_pl = sub.add_parser("plugin", help="Install, uninstall, or diagnose AgentHub plugins across all agents")
     pl_sub = p_pl.add_subparsers(dest="plugin_action", required=True)
-    plugin_targets = ["all", "antigravity", "claude-code", "codex", "dsh", "sync-daemon"]
+    plugin_targets = ["all", "antigravity", "claude-code", "codex", "dsh", "copilot", "sync-daemon"]
 
     p_pl_in = pl_sub.add_parser("install", help="Install agent plugin integrations (or 'all' for every detected agent)")
     p_pl_in.add_argument("target", choices=plugin_targets, default="all", nargs="?")
@@ -1261,7 +1271,20 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _ensure_utf8_stdio() -> None:
+    if os.name != "nt":
+        return
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        enc = getattr(stream, "encoding", None) or ""
+        if enc.lower().replace("-", "") != "utf8" and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _ensure_utf8_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

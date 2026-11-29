@@ -320,7 +320,13 @@ class SQLiteStore:
             try:
                 with os.fdopen(fd, "wb") as fh:
                     fh.write(compressed)
-                os.replace(tmp_path, target)
+                try:
+                    os.replace(tmp_path, target)
+                except PermissionError:
+                    if target.exists() and target.stat().st_size > 0:
+                        tmp_path.unlink(missing_ok=True)
+                    else:
+                        raise
             except Exception:
                 tmp_path.unlink(missing_ok=True)
                 raise

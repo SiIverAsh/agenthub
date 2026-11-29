@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 from pathlib import Path
 
@@ -113,7 +114,11 @@ def test_sync_single_session_redacts_before_outbox_and_flushes(tmp_path: Path):
     outbox_dir = get_outbox_dir(data_dir)
     queued_files = list(outbox_dir.glob("*.json"))
     assert len(queued_files) == 1
-    assert stat.S_IMODE(queued_files[0].stat().st_mode) == 0o600
+    q_mode = stat.S_IMODE(queued_files[0].stat().st_mode)
+    if os.name == "nt":
+        assert (q_mode & stat.S_IREAD) and (q_mode & stat.S_IWRITE)
+    else:
+        assert q_mode == 0o600
     queued_raw = queued_files[0].read_text(encoding="utf-8")
     assert raw_secret not in queued_raw
     assert "[REDACTED:" in queued_raw
@@ -594,3 +599,34 @@ def test_claude_code_hooks_and_single_session_adapters(tmp_path: Path):
     )
     cx_sess = CodexAdapter().scan_single("cx-1", transcript_path=cx_file)
     assert cx_sess is not None and cx_sess.source_session_id == "cx-1"
+
+
+def test_windows_hook_marker_cleanup_and_drive_uri_decode():
+    from agenthub.adapters.antigravity import _decode_file_uri
+    from agenthub.plugin_ops import _strip_claude_agenthub_hooks
+
+    assert _decode_file_uri("file:///C:/Users/demo/repo/") == "C:/Users/demo/repo"
+    assert _decode_file_uri("C:\\Users\\demo\\repo") == "C:\\Users\\demo\\repo"
+
+    entries = [
+        {"hooks": [{"type": "command", "command": "/usr/bin/true"}]},
+        {
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": '"C:/repo/.venv/Scripts/python.exe" -m agenthub.cli.main hook stop --agent claude-code',
+                }
+            ]
+        },
+        {
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": r"C:\Users\me\.claude\plugins\agenthub\scripts\run-hook.cmd stop",
+                }
+            ]
+        },
+    ]
+    cleaned = _strip_claude_agenthub_hooks(entries)
+    assert cleaned == [{"hooks": [{"type": "command", "command": "/usr/bin/true"}]}]
+
