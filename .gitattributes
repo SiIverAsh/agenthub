@@ -1,2 +1,0 @@
-# Mark bundled MCP App HTML as generated so GitHub language stats and diffs treat it accordingly
-src/agenthub/mcp/static/app.html linguist-generated=true

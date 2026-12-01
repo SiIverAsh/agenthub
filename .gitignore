@@ -16,3 +16,4 @@ build/
 .env
 .agenthub-runtime
 ui/mcp-app/node_modules/
+src/agenthub/mcp/static/app.html
