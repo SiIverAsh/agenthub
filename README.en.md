@@ -80,7 +80,7 @@ Want to try it out locally first without a remote server? You only need Python 3
 
 ```bash
 # 1. Clone the repo and install dependencies
-git clone <your-repo-url> agenthub
+git clone https://github.com/SiIverAsh/agenthub.git
 cd agenthub
 uv sync --extra dev
 
@@ -199,7 +199,7 @@ Upload existing sessions from the current machine:
 
 ```bash
 # Push up to 50 recent sessions per agent and attach uncommitted git diffs to the latest session per project
-uv run aghub push --agents antigravity,codex,claude-code,dsh --include-dirty
+uv run aghub push --agents antigravity,codex,claude-code,dsh,copilot --include-dirty
 
 # Or push all historical sessions without limit
 uv run aghub push --all --include-dirty
@@ -219,7 +219,7 @@ Once historical sessions are pushed, install the plugins so syncing runs automat
 uv run aghub plugin install all
 ```
 
-You can also install or uninstall individual targets (`antigravity`, `claude-code`, `codex`, `dsh`, `sync-daemon`, `all`):
+You can also install or uninstall individual targets (`antigravity`, `claude-code`, `codex`, `copilot`, `dsh`, `sync-daemon`, `all`):
 
 ```bash
 uv run aghub plugin install antigravity
@@ -251,6 +251,8 @@ Inside the UI you can:
 2. Toggle between **Evolution Tree** (time & branch DAG) and **Host Tree** (grouped by machine & agent);
 3. Click any node to highlight its ancestor chain and inspect its **handoff summary, todos, touched files, dirty patch, and redacted transcript**;
 4. Edit node metadata inline or create a **Merge node** combining parallel branches.
+
+When you ask your AI assistant about cross-host history, the AgentHub sidebar opens right beside the conversation so you can inspect nodes, patches, and transcripts without leaving your chat:
 
 <div align="center">
   <img src="docs/assets/sidebar-demo.gif" width="840" alt="Agent Conversation + AgentHub MCP App Sidebar Demo" />

@@ -82,7 +82,7 @@
 
 ```bash
 # 1. 克隆仓库并安装依赖
-git clone <your-repo-url> agenthub
+git clone https://github.com/SiIverAsh/agenthub.git
 cd agenthub
 uv sync --extra dev
 
@@ -204,7 +204,7 @@ uv run aghub init \
 
 ```bash
 # 同步每个 AI 助手最近 50 条会话，并把各项目当前的未提交代码差异（dirty patch）附到最新会话上
-uv run aghub push --agents antigravity,codex,claude-code,dsh --include-dirty
+uv run aghub push --agents antigravity,codex,claude-code,dsh,copilot --include-dirty
 
 # 如果想把全部历史会话一股脑全推上去，加上 --all
 uv run aghub push --all --include-dirty
@@ -224,7 +224,7 @@ uv run aghub push --all --dry-run
 uv run aghub plugin install all
 ```
 
-你也可以按需单独安装或卸载某一个目标（可选：`antigravity`、`claude-code`、`codex`、`dsh`、`sync-daemon`、`all`）：
+你也可以按需单独安装或卸载某一个目标（可选：`antigravity`、`claude-code`、`codex`、`copilot`、`dsh`、`sync-daemon`、`all`）：
 
 ```bash
 uv run aghub plugin install antigravity
@@ -256,6 +256,8 @@ uv run aghub plugin doctor
 2. 切换 **「演进树」**（按时间与分支看演进关系）或 **「归属树」**（按电脑和助手看归属）；
 3. 点选任意节点，高亮它的完整祖先脉络，在右侧详情面板查看**交接摘要、待办列表（Todos）、改动文件、Dirty Patch、脱敏对话原文**；
 4. 直接在线编辑节点标题/状态/摘要，或把两条并行分支合流成一个 **Merge 节点**。
+
+在 Agent 对话中提问跨主机历史时，右侧会实时联动弹出 AgentHub 侧边栏，边聊边查节点、Patch 与脱敏原文：
 
 <div align="center">
   <img src="docs/assets/sidebar-demo.gif" width="840" alt="Agent 对话与 AgentHub 侧边栏插件联动演示" />
