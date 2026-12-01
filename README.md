@@ -112,6 +112,13 @@ uv run aghub scan --agents antigravity,codex,claude-code,dsh,copilot
 
 典型的多机架构非常轻量：找一台常开机的 Linux 服务器跑 AgentHub 服务端，其他每台电脑通过 SSH 隧道（或内网地址）连上来即可。
 
+<div align="center">
+  <img src="docs/assets/architecture-flow.gif" width="840" alt="AgentHub 跨主机双向数据流架构图" />
+</div>
+
+<details>
+<summary>查看文本版架构图（Mermaid）</summary>
+
 ```mermaid
 flowchart LR
     classDef client fill:#1e293b,stroke:#6366f1,stroke-width:1.5px,color:#e2e8f0
@@ -150,6 +157,8 @@ flowchart LR
     Q2 -. "连网自动补推" .-> S
     MCP -. "🔍 跨机查询历史（原机离线也可查）" .-> A1
 ```
+
+</details>
 
 > **只想在单台电脑上用？** 也可以直接在本机运行 `aghub serve`，或者在 CLI/MCP 中加上 `--local-db` 参数直接读写本地 SQLite，连服务端进程都不用常驻。
 
@@ -272,12 +281,6 @@ uv run aghub plugin doctor
 3. 点选任意节点，高亮它的完整祖先脉络，在右侧详情面板查看**交接摘要、待办列表（Todos）、改动文件、Dirty Patch、脱敏对话原文**；
 4. 直接在线编辑节点标题/状态/摘要，或把两条并行分支合流成一个 **Merge 节点**。
 
-在 Agent 对话中提问跨主机历史时，右侧会实时联动弹出 AgentHub 侧边栏，边聊边查节点、Patch 与脱敏原文：
-
-<div align="center">
-  <img src="docs/assets/sidebar-demo.gif" width="840" alt="Agent 对话与 AgentHub 侧边栏插件联动演示" />
-</div>
-
 ### 方式二：直接在 AI 助手里提问（MCP 工具）
 
 装完插件后，你的 AI 助手就已经具备了查询和更新 AgentHub 的能力。你可以直接用自然语言跟它聊，例如：
@@ -286,6 +289,12 @@ uv run aghub plugin doctor
 - *“搜一下之前哪次对话提到过 `attention mask` 的 bug，不管在哪台电脑上。”*
 - *“看看节点 `S3` 的详情和它的未提交补丁，先给我总结改动，不要直接应用。”*
 - *“把我们刚才讨论完的结论写到 `S5` 节点的摘要里，状态改成 done。”*
+
+在 Agent 对话中提问跨主机历史时，右侧会实时联动弹出 AgentHub 侧边栏，边聊边查节点、Patch 与脱敏原文：
+
+<div align="center">
+  <img src="docs/assets/sidebar-demo.gif" width="840" alt="Agent 对话与 AgentHub 侧边栏插件联动演示" />
+</div>
 
 底层通过 Stdio MCP Server 暴露了 **9 个模型可见工具**：
 

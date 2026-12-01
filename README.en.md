@@ -110,6 +110,13 @@ Nothing is modified on disk and nothing is uploaded.
 
 A typical multi-host setup is simple: run the AgentHub server on an always-on Linux box, and connect your laptops/workstations over an SSH tunnel (or private network).
 
+<div align="center">
+  <img src="docs/assets/architecture-flow-en.gif" width="840" alt="AgentHub Cross-Host Bidirectional Data Flow" />
+</div>
+
+<details>
+<summary>View text-based architecture diagram (Mermaid)</summary>
+
 ```mermaid
 flowchart LR
     classDef client fill:#1e293b,stroke:#6366f1,stroke-width:1.5px,color:#e2e8f0
@@ -148,6 +155,8 @@ flowchart LR
     Q2 -. "Auto-flush when online" .-> S
     MCP -. "🔍 Query any host (even offline)" .-> A1
 ```
+
+</details>
 
 > **Only using one machine?** You can run `aghub serve` locally, or pass `--local-db` to CLI/MCP commands to read and write the local SQLite store directly without a background server.
 
@@ -267,12 +276,6 @@ Inside the UI you can:
 3. Click any node to highlight its ancestor chain and inspect its **handoff summary, todos, touched files, dirty patch, and redacted transcript**;
 4. Edit node metadata inline or create a **Merge node** combining parallel branches.
 
-When you ask your AI assistant about cross-host history, the AgentHub sidebar opens right beside the conversation so you can inspect nodes, patches, and transcripts without leaving your chat:
-
-<div align="center">
-  <img src="docs/assets/sidebar-demo.gif" width="840" alt="Agent Conversation + AgentHub MCP App Sidebar Demo" />
-</div>
-
 ### Option 2: Ask Your AI Assistant Directly (MCP Tools)
 
 With plugins installed, you can ask your AI assistant in plain language:
@@ -281,6 +284,12 @@ With plugins installed, you can ask your AI assistant in plain language:
 - *"Search across all machines for any session mentioning `attention mask`."*
 - *"Inspect node `S3` and summarize its dirty patch—do not apply it automatically."*
 - *"Update node `S5` summary with our conclusion and mark its status as done."*
+
+When you ask your AI assistant about cross-host history, the AgentHub sidebar opens right beside the conversation so you can inspect nodes, patches, and transcripts without leaving your chat:
+
+<div align="center">
+  <img src="docs/assets/sidebar-demo.gif" width="840" alt="Agent Conversation + AgentHub MCP App Sidebar Demo" />
+</div>
 
 The Stdio MCP Server exposes **9 model-visible tools**:
 
