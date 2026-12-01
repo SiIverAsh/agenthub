@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
+from agenthub.git_anchor import normalize_remote_url, project_id_from_remote
 from agenthub.models import (
     BindProjectPathRequest,
     CheckoutResponse,
@@ -46,7 +47,31 @@ from agenthub.redactor import redact_session_item, redact_text
 _CJK_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
 _SESSION_LABEL_RE = re.compile(r"^s(\d+)$", re.IGNORECASE)
 _MERGE_LABEL_RE = re.compile(r"^pr\s*#(\d+)$", re.IGNORECASE)
-_GRAPH_SCHEMA_VERSION = 3
+_GRAPH_SCHEMA_VERSION = 6
+
+
+def _project_identity_rank(project_id: str) -> int:
+    if project_id.startswith("github:"):
+        return 4
+    if project_id.startswith("git:") and not project_id.startswith("git:root_"):
+        return 3
+    if project_id.startswith("anchor:"):
+        return 2
+    if project_id.startswith("git:root_"):
+        return 1
+    return 0
+
+
+def _repo_basename(name: str | None, remote_url: str | None = None) -> str:
+    raw = (name or "").strip()
+    if not raw and remote_url:
+        raw = remote_url.strip()
+    if not raw:
+        return ""
+    part = raw.rstrip("/").rsplit("/", 1)[-1].strip()
+    if part.endswith(".git"):
+        part = part[:-4].strip()
+    return part.lower()
 
 
 def _normalize_agent_key(agent: str | None) -> str:
@@ -201,6 +226,8 @@ CREATE TABLE IF NOT EXISTS session_nodes (
     turn_count INTEGER NOT NULL DEFAULT 0,
     redaction_count INTEGER NOT NULL DEFAULT 0,
     content_hash TEXT NOT NULL DEFAULT '',
+    source_hash TEXT NOT NULL DEFAULT '',
+    edited_fields_json TEXT NOT NULL DEFAULT '[]',
     UNIQUE (host_id, agent, source_session_id),
     FOREIGN KEY (project_id) REFERENCES projects(project_id) ON DELETE CASCADE,
     FOREIGN KEY (host_id) REFERENCES hosts(host_id) ON DELETE CASCADE
@@ -271,8 +298,20 @@ class SQLiteStore:
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript(SCHEMA_SQL)
+            existing_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(session_nodes);").fetchall()
+            }
+            if "source_hash" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE session_nodes ADD COLUMN source_hash TEXT NOT NULL DEFAULT '';"
+                )
+            if "edited_fields_json" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE session_nodes ADD COLUMN edited_fields_json TEXT NOT NULL DEFAULT '[]';"
+                )
             cur_ver = int(conn.execute("PRAGMA user_version;").fetchone()[0])
-            if cur_ver < _GRAPH_SCHEMA_VERSION:
+            if cur_ver < 3:
                 ts_rows = conn.execute(
                     "SELECT node_id, started_at, ended_at FROM session_nodes"
                 ).fetchall()
@@ -296,6 +335,13 @@ class SQLiteStore:
                 ).fetchall()
                 for pr in proj_rows:
                     self._reconcile_inferred_edges(conn, str(pr["project_id"]))
+            if cur_ver < 4:
+                conn.execute(
+                    "UPDATE session_nodes SET source_hash = content_hash WHERE source_hash = '';"
+                )
+            if cur_ver < 6:
+                self._deduplicate_projects_in_conn(conn)
+            if cur_ver < _GRAPH_SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {_GRAPH_SCHEMA_VERSION};")
 
     def _is_online(self, last_seen_at: str | None) -> bool:
@@ -853,6 +899,302 @@ class SQLiteStore:
             self._reconcile_inferred_edges(conn, target_pid)
         return moved_nodes, bindings_created
 
+    def _merge_or_alias_into(
+        self,
+        conn: sqlite3.Connection,
+        source_pid: str,
+        target_pid: str,
+        now: str,
+    ) -> None:
+        if source_pid == target_pid:
+            return
+        exists_src = conn.execute(
+            "SELECT 1 FROM projects WHERE project_id = ?", (source_pid,)
+        ).fetchone()
+        if exists_src:
+            self._merge_projects_in_conn(conn, source_pid, target_pid)
+        else:
+            conn.execute(
+                """
+                INSERT INTO project_aliases (alias_project_id, target_project_id, created_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(alias_project_id) DO UPDATE SET
+                    target_project_id = excluded.target_project_id
+                """,
+                (source_pid, target_pid, now),
+            )
+
+    def _find_best_project_by_remote(
+        self,
+        conn: sqlite3.Connection,
+        norm_remote: str,
+        exclude_pid: str | None = None,
+    ) -> str | None:
+        rows = conn.execute(
+            """
+            SELECT p.project_id, p.remote_url, p.updated_at, COUNT(sn.node_id) AS node_count
+            FROM projects p
+            LEFT JOIN session_nodes sn ON sn.project_id = p.project_id
+            WHERE COALESCE(p.remote_url, '') != ''
+              AND p.project_id NOT LIKE 'anchor:%'
+              AND (? IS NULL OR p.project_id != ?)
+            GROUP BY p.project_id
+            """,
+            (exclude_pid, exclude_pid),
+        ).fetchall()
+        matches: list[tuple[int, int, str, str]] = []
+        for r in rows:
+            if normalize_remote_url(str(r["remote_url"])) == norm_remote:
+                pid = str(r["project_id"])
+                matches.append((_project_identity_rank(pid), int(r["node_count"]), str(r["updated_at"]), pid))
+        if not matches:
+            return None
+        matches.sort(key=lambda x: (-x[0], -x[1], x[2] == "", x[3]))
+        # Sort descending by rank, node_count, updated_at; ascending by pid
+        matches.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+        return matches[0][3]
+
+    def _find_best_project_by_root_commit(
+        self,
+        conn: sqlite3.Connection,
+        root_commit: str,
+        exclude_pid: str | None = None,
+    ) -> str | None:
+        rows = conn.execute(
+            """
+            SELECT
+                p.project_id,
+                p.updated_at,
+                COUNT(DISTINCT ph.host_id) AS host_count,
+                COUNT(DISTINCT sn.node_id) AS node_count
+            FROM projects p
+            LEFT JOIN project_hosts ph ON ph.project_id = p.project_id
+            LEFT JOIN session_nodes sn ON sn.project_id = p.project_id
+            WHERE p.root_commit = ?
+              AND p.project_id NOT LIKE 'anchor:%'
+              AND (? IS NULL OR p.project_id != ?)
+            GROUP BY p.project_id
+            """,
+            (root_commit, exclude_pid, exclude_pid),
+        ).fetchall()
+        if not rows:
+            return None
+        ranked = sorted(
+            rows,
+            key=lambda r: (
+                _project_identity_rank(str(r["project_id"])),
+                int(r["host_count"]),
+                int(r["node_count"]),
+                str(r["updated_at"]),
+            ),
+            reverse=True,
+        )
+        return str(ranked[0]["project_id"])
+
+    def _find_git_project_by_basename(
+        self,
+        conn: sqlite3.Connection,
+        folder_name: str,
+    ) -> str | None:
+        target_base = _repo_basename(folder_name)
+        if not target_base:
+            return None
+        rows = conn.execute(
+            """
+            SELECT
+                p.project_id,
+                p.name,
+                p.remote_url,
+                p.updated_at,
+                COUNT(DISTINCT ph.host_id) AS host_count,
+                COUNT(DISTINCT sn.node_id) AS node_count
+            FROM projects p
+            LEFT JOIN project_hosts ph ON ph.project_id = p.project_id
+            LEFT JOIN session_nodes sn ON sn.project_id = p.project_id
+            WHERE (p.project_id LIKE 'github:%' OR (p.project_id LIKE 'git:%' AND p.project_id NOT LIKE 'git:root_%'))
+            GROUP BY p.project_id
+            """
+        ).fetchall()
+        matches = [
+            r for r in rows if _repo_basename(str(r["name"]), r["remote_url"]) == target_base
+        ]
+        if not matches:
+            return None
+        matches.sort(
+            key=lambda r: (
+                _project_identity_rank(str(r["project_id"])),
+                int(r["host_count"]),
+                int(r["node_count"]),
+                str(r["updated_at"]),
+            ),
+            reverse=True,
+        )
+        return str(matches[0]["project_id"])
+
+    def _find_same_name_dir_project(
+        self,
+        conn: sqlite3.Connection,
+        project_name: str,
+        exclude_pid: str | None = None,
+    ) -> str | None:
+        cleaned = (project_name or "").strip()
+        if not cleaned:
+            return None
+        row = conn.execute(
+            """
+            SELECT p.project_id
+            FROM projects p
+            LEFT JOIN session_nodes sn ON sn.project_id = p.project_id
+            WHERE p.project_id LIKE 'dir:%'
+              AND LOWER(TRIM(p.name)) = LOWER(?)
+              AND (? IS NULL OR p.project_id != ?)
+            GROUP BY p.project_id
+            ORDER BY
+                COUNT(sn.node_id) DESC,
+                CASE WHEN COALESCE(p.remote_url, '') != '' THEN 1 ELSE 0 END DESC,
+                p.updated_at DESC,
+                p.project_id ASC
+            LIMIT 1
+            """,
+            (cleaned, exclude_pid, exclude_pid),
+        ).fetchone()
+        return str(row["project_id"]) if row else None
+
+    def _load_project_stats_for_dedup(self, conn: sqlite3.Connection) -> list[dict[str, object]]:
+        rows = conn.execute(
+            """
+            SELECT
+                p.project_id,
+                p.name,
+                p.remote_url,
+                p.root_commit,
+                p.updated_at,
+                COUNT(DISTINCT ph.host_id) AS host_count,
+                COUNT(DISTINCT sn.node_id) AS node_count
+            FROM projects p
+            LEFT JOIN project_hosts ph ON ph.project_id = p.project_id
+            LEFT JOIN session_nodes sn ON sn.project_id = p.project_id
+            GROUP BY p.project_id
+            """
+        ).fetchall()
+        return [
+            {
+                "project_id": str(r["project_id"]),
+                "name": str(r["name"] or ""),
+                "remote_url": str(r["remote_url"]) if r["remote_url"] else None,
+                "root_commit": str(r["root_commit"]) if r["root_commit"] else None,
+                "updated_at": str(r["updated_at"] or ""),
+                "host_count": int(r["host_count"]),
+                "node_count": int(r["node_count"]),
+            }
+            for r in rows
+        ]
+
+    def _deduplicate_projects_in_conn(self, conn: sqlite3.Connection) -> int:
+        """Unify duplicate projects by normalized remote_url, root_commit, GitHub basename, and folder name."""
+        merged_count = 0
+
+        # 0. Normalize stored remote_url values first
+        raw_remotes = conn.execute(
+            "SELECT project_id, remote_url FROM projects WHERE COALESCE(remote_url, '') != ''"
+        ).fetchall()
+        for rr in raw_remotes:
+            norm = normalize_remote_url(str(rr["remote_url"]))
+            if norm and norm != str(rr["remote_url"]):
+                conn.execute(
+                    "UPDATE projects SET remote_url = ? WHERE project_id = ?",
+                    (norm, str(rr["project_id"])),
+                )
+
+        def _sort_candidates(items: list[dict[str, object]]) -> list[dict[str, object]]:
+            return sorted(
+                items,
+                key=lambda x: (
+                    _project_identity_rank(str(x["project_id"])),
+                    int(x["host_count"]),
+                    int(x["node_count"]),
+                    str(x["updated_at"]),
+                ),
+                reverse=True,
+            )
+
+        # 1. Merge non-anchor projects with identical normalized remote_url
+        by_remote: dict[str, list[dict[str, object]]] = {}
+        for p in self._load_project_stats_for_dedup(conn):
+            pid = str(p["project_id"])
+            if pid.startswith("anchor:"):
+                continue
+            norm = normalize_remote_url(p["remote_url"]) if p["remote_url"] else None
+            if norm:
+                by_remote.setdefault(norm, []).append(p)
+        for group in by_remote.values():
+            if len(group) < 2:
+                continue
+            ordered = _sort_candidates(group)
+            target_pid = str(ordered[0]["project_id"])
+            for src in ordered[1:]:
+                self._merge_projects_in_conn(conn, str(src["project_id"]), target_pid)
+                merged_count += 1
+
+        # 2. Merge non-anchor projects with identical root_commit (forks/upstream + local git upgrades)
+        by_root: dict[str, list[dict[str, object]]] = {}
+        for p in self._load_project_stats_for_dedup(conn):
+            pid = str(p["project_id"])
+            if pid.startswith("anchor:"):
+                continue
+            rc = (str(p["root_commit"] or "")).strip()
+            if rc:
+                by_root.setdefault(rc, []).append(p)
+        for group in by_root.values():
+            if len(group) < 2:
+                continue
+            ordered = _sort_candidates(group)
+            target_pid = str(ordered[0]["project_id"])
+            for src in ordered[1:]:
+                self._merge_projects_in_conn(conn, str(src["project_id"]), target_pid)
+                merged_count += 1
+
+        # 3. Merge plain dir:* projects (no remote_url/root_commit) into matching GitHub/Git repo by basename
+        all_projects = self._load_project_stats_for_dedup(conn)
+        git_by_base: dict[str, list[dict[str, object]]] = {}
+        for p in all_projects:
+            pid = str(p["project_id"])
+            if pid.startswith("github:") or (pid.startswith("git:") and not pid.startswith("git:root_")):
+                bname = _repo_basename(str(p["name"]), str(p["remote_url"]) if p["remote_url"] else None)
+                if bname:
+                    git_by_base.setdefault(bname, []).append(p)
+        for p in all_projects:
+            pid = str(p["project_id"])
+            if not pid.startswith("dir:"):
+                continue
+            if p["remote_url"] or p["root_commit"]:
+                continue
+            bname = _repo_basename(str(p["name"]))
+            if bname and bname in git_by_base:
+                target_pid = str(_sort_candidates(git_by_base[bname])[0]["project_id"])
+                self._merge_projects_in_conn(conn, pid, target_pid)
+                merged_count += 1
+
+        # 4. Merge remaining same-name dir:* projects
+        by_dir_name: dict[str, list[dict[str, object]]] = {}
+        for p in self._load_project_stats_for_dedup(conn):
+            pid = str(p["project_id"])
+            if not pid.startswith("dir:"):
+                continue
+            key = str(p["name"]).strip().lower()
+            if key:
+                by_dir_name.setdefault(key, []).append(p)
+        for group in by_dir_name.values():
+            if len(group) < 2:
+                continue
+            ordered = _sort_candidates(group)
+            target_pid = str(ordered[0]["project_id"])
+            for src in ordered[1:]:
+                self._merge_projects_in_conn(conn, str(src["project_id"]), target_pid)
+                merged_count += 1
+
+        return merged_count
+
     def bind_project_path(self, req: BindProjectPathRequest) -> ProjectBindingInfo:
         now = utc_now_iso()
         norm_path = self._normalize_path_key(req.local_path)
@@ -1015,11 +1357,85 @@ class SQLiteStore:
                 ended_at = normalize_iso_utc(item.ended_at) or started_at
                 norm_local_path = self._normalize_path_key(item.local_path)
 
+                norm_remote = normalize_remote_url(item.remote_url)
+                effective_name = item.project_name
+
                 # Resolve via cloud path bindings or project aliases
                 effective_pid = self._resolve_incoming_project_id(
                     conn, item.project_id, item.host_id, norm_local_path
                 )
                 was_redirected = effective_pid != item.project_id
+                pending_absorb_pids: list[str] = []
+
+                # If an old local-path binding still points to a `dir:*` project, but the incoming
+                # push now has a stronger GitHub/Git identity (e.g. repo later got a remote),
+                # upgrade instead of downgrading the GitHub project back into `dir:*`.
+                if (
+                    was_redirected
+                    and effective_pid.startswith("dir:")
+                    and _project_identity_rank(item.project_id) >= 3
+                ):
+                    pending_absorb_pids.append(effective_pid)
+                    effective_pid = item.project_id
+                    was_redirected = False
+
+                # Upgrade a `dir:*` push that already carries a normalized Git remote URL
+                if (
+                    not was_redirected
+                    and effective_pid.startswith("dir:")
+                    and norm_remote
+                ):
+                    canon_pid, canon_name = project_id_from_remote(norm_remote)
+                    if canon_pid != effective_pid:
+                        pending_absorb_pids.append(effective_pid)
+                        effective_pid = canon_pid
+                        effective_name = canon_name
+
+                # Cross-host GitHub / Git / same-name directory unification (skip explicit anchor:*)
+                if not effective_pid.startswith("anchor:") and not was_redirected:
+                    # 1. Match existing non-anchor project by normalized remote_url
+                    if norm_remote:
+                        remote_match = self._find_best_project_by_remote(
+                            conn, norm_remote, exclude_pid=effective_pid
+                        )
+                        if remote_match:
+                            if _project_identity_rank(remote_match) >= _project_identity_rank(effective_pid):
+                                self._merge_or_alias_into(conn, effective_pid, remote_match, now)
+                                effective_pid = remote_match
+                                was_redirected = True
+                            else:
+                                pending_absorb_pids.append(remote_match)
+
+                    # 2. Match existing non-anchor project by root_commit (forks/upstream + local git upgrades)
+                    if not was_redirected and item.root_commit:
+                        rc_match = self._find_best_project_by_root_commit(
+                            conn, item.root_commit, exclude_pid=effective_pid
+                        )
+                        if rc_match:
+                            if _project_identity_rank(rc_match) >= _project_identity_rank(effective_pid):
+                                self._merge_or_alias_into(conn, effective_pid, rc_match, now)
+                                effective_pid = rc_match
+                                was_redirected = True
+                            else:
+                                pending_absorb_pids.append(rc_match)
+
+                    # 3. Plain dir:* (no remote/root_commit): match existing GitHub/Git repo by basename first,
+                    #    then fall back to merging with same-name dir:* projects.
+                    if (
+                        not was_redirected
+                        and effective_pid.startswith("dir:")
+                        and not norm_remote
+                        and not item.root_commit
+                        and effective_name.strip()
+                    ):
+                        git_match = self._find_git_project_by_basename(conn, effective_name)
+                        target_match = git_match or self._find_same_name_dir_project(
+                            conn, effective_name, exclude_pid=effective_pid
+                        )
+                        if target_match:
+                            self._merge_or_alias_into(conn, effective_pid, target_match, now)
+                            effective_pid = target_match
+                            was_redirected = True
 
                 # Upsert project (preserve existing canonical name if redirected via binding/alias)
                 existing_proj = conn.execute(
@@ -1028,7 +1444,7 @@ class SQLiteStore:
                 proj_name = (
                     str(existing_proj["name"])
                     if (was_redirected and existing_proj)
-                    else item.project_name
+                    else effective_name
                 )
                 conn.execute(
                     """
@@ -1043,7 +1459,7 @@ class SQLiteStore:
                     (
                         effective_pid,
                         proj_name,
-                        item.remote_url,
+                        norm_remote,
                         item.root_commit,
                         now,
                         now,
@@ -1051,18 +1467,62 @@ class SQLiteStore:
                     ),
                 )
 
-                # Auto-upgrade a formerly local-only Git repo (matching root_commit, no remote_url)
-                # when the repo is later pushed to GitHub / remote Git
-                if not was_redirected and item.remote_url and item.root_commit:
-                    legacy_rows = conn.execute(
-                        """
-                        SELECT project_id FROM projects
-                        WHERE root_commit = ? AND project_id != ? AND (remote_url IS NULL OR remote_url = '')
-                        """,
-                        (item.root_commit, effective_pid),
-                    ).fetchall()
-                    for lr in legacy_rows:
-                        self._merge_projects_in_conn(conn, str(lr["project_id"]), effective_pid)
+                # Absorb any lower-rank duplicates discovered above (e.g. old dir:* or git:root_*)
+                for old_pid in pending_absorb_pids:
+                    if old_pid != effective_pid:
+                        self._merge_or_alias_into(conn, old_pid, effective_pid, now)
+
+                # Also absorb any remaining legacy dir:* projects that match this GitHub/Git repo
+                # by remote_url, root_commit, or repo basename (without conflicting git metadata).
+                if not was_redirected and not effective_pid.startswith("anchor:"):
+                    if norm_remote:
+                        dup_remote_rows = conn.execute(
+                            """
+                            SELECT project_id, remote_url FROM projects
+                            WHERE project_id != ?
+                              AND project_id NOT LIKE 'anchor:%'
+                              AND COALESCE(remote_url, '') != ''
+                            """,
+                            (effective_pid,),
+                        ).fetchall()
+                        for dr in dup_remote_rows:
+                            dpid = str(dr["project_id"])
+                            if normalize_remote_url(str(dr["remote_url"])) == norm_remote and (
+                                _project_identity_rank(effective_pid) >= _project_identity_rank(dpid)
+                            ):
+                                self._merge_projects_in_conn(conn, dpid, effective_pid)
+
+                    if item.root_commit:
+                        legacy_rows = conn.execute(
+                            """
+                            SELECT project_id FROM projects
+                            WHERE root_commit = ?
+                              AND project_id != ?
+                              AND project_id NOT LIKE 'anchor:%'
+                            """,
+                            (item.root_commit, effective_pid),
+                        ).fetchall()
+                        for lr in legacy_rows:
+                            lpid = str(lr["project_id"])
+                            if _project_identity_rank(effective_pid) >= _project_identity_rank(lpid):
+                                self._merge_projects_in_conn(conn, lpid, effective_pid)
+
+                    if _project_identity_rank(effective_pid) >= 3:
+                        repo_base = _repo_basename(proj_name, norm_remote)
+                        if repo_base:
+                            dir_rows = conn.execute(
+                                """
+                                SELECT project_id, name FROM projects
+                                WHERE project_id LIKE 'dir:%'
+                                  AND project_id != ?
+                                  AND COALESCE(remote_url, '') = ''
+                                  AND COALESCE(root_commit, '') = ''
+                                """,
+                                (effective_pid,),
+                            ).fetchall()
+                            for dr in dir_rows:
+                                if _repo_basename(str(dr["name"])) == repo_base:
+                                    self._merge_projects_in_conn(conn, str(dr["project_id"]), effective_pid)
 
                 # Upsert host (do not artificially mark historical backfills online unless ended_at is recent)
                 host_seen = ended_at
@@ -1104,7 +1564,9 @@ class SQLiteStore:
                 # Check existing node by (host_id, agent, source_session_id) and explicit node_id
                 existing_by_src = conn.execute(
                     """
-                    SELECT node_id, short_label, project_id, content_hash
+                    SELECT node_id, short_label, project_id, content_hash, source_hash,
+                           edited_fields_json, title, handoff_summary, todos_json,
+                           status, branch, redaction_count, transcript_blob_path, patch_blob_path
                     FROM session_nodes
                     WHERE host_id = ? AND agent = ? AND source_session_id = ?
                     LIMIT 1
@@ -1114,7 +1576,9 @@ class SQLiteStore:
                 existing_by_id = (
                     conn.execute(
                         """
-                        SELECT node_id, short_label, project_id, content_hash
+                        SELECT node_id, short_label, project_id, content_hash, source_hash,
+                               edited_fields_json, title, handoff_summary, todos_json,
+                               status, branch, redaction_count, transcript_blob_path, patch_blob_path
                         FROM session_nodes
                         WHERE node_id = ?
                         LIMIT 1
@@ -1135,31 +1599,60 @@ class SQLiteStore:
                     )
                 existing = existing_by_src or existing_by_id
 
-                content_hash = self._compute_content_hash(
+                source_hash = self._compute_content_hash(
                     item,
                     effective_pid=effective_pid,
                     started_at=started_at,
                     ended_at=ended_at,
                 )
-                if (
-                    existing
-                    and str(existing["project_id"]) == effective_pid
-                    and str(existing["content_hash"]) == content_hash
-                ):
-                    skipped_count += 1
-                    results.append(
-                        SessionPushResult(
-                            node_id=str(existing["node_id"]),
-                            short_label=str(existing["short_label"]),
-                            project_id=effective_pid,
-                            created=False,
-                            updated=False,
-                            skipped=True,
+                if existing and str(existing["project_id"]) == effective_pid:
+                    prev_source_hash = str(existing["source_hash"] or existing["content_hash"] or "")
+                    if prev_source_hash == source_hash:
+                        skipped_count += 1
+                        results.append(
+                            SessionPushResult(
+                                node_id=str(existing["node_id"]),
+                                short_label=str(existing["short_label"]),
+                                project_id=effective_pid,
+                                created=False,
+                                updated=False,
+                                skipped=True,
+                            )
                         )
-                    )
-                    continue
+                        continue
 
+                edited_fields: set[str] = set()
                 if existing:
+                    try:
+                        raw_ef = json.loads(str(existing["edited_fields_json"] or "[]"))
+                        if isinstance(raw_ef, list):
+                            edited_fields = {str(x) for x in raw_ef}
+                    except json.JSONDecodeError:
+                        edited_fields = set()
+
+                    eff_title = str(existing["title"]) if "title" in edited_fields else item.title
+                    eff_summary = (
+                        str(existing["handoff_summary"])
+                        if "handoff_summary" in edited_fields
+                        else item.handoff_summary
+                    )
+                    eff_todos = (
+                        json.loads(str(existing["todos_json"]))
+                        if "todos" in edited_fields
+                        else item.todos
+                    )
+                    eff_status = str(existing["status"]) if "status" in edited_fields else item.status
+                    eff_branch = (
+                        str(existing["branch"])
+                        if "branch" in edited_fields
+                        else (item.branch or "main")
+                    )
+                    eff_redaction_count = (
+                        max(int(existing["redaction_count"] or 0), item.redaction_count)
+                        if edited_fields
+                        else item.redaction_count
+                    )
+
                     node_id = str(existing["node_id"])
                     if str(existing["project_id"]) != effective_pid and not item.short_label:
                         # Moving to another project: avoid short_label collision in destination
@@ -1177,6 +1670,13 @@ class SQLiteStore:
                     is_created = False
                     updated_count += 1
                 else:
+                    eff_title = item.title
+                    eff_summary = item.handoff_summary
+                    eff_todos = item.todos
+                    eff_status = item.status
+                    eff_branch = item.branch or "main"
+                    eff_redaction_count = item.redaction_count
+
                     node_id = item.node_id or self._compute_node_id(
                         item.host_id, item.agent, item.source_session_id
                     )
@@ -1185,6 +1685,26 @@ class SQLiteStore:
                     )
                     is_created = True
                     created_count += 1
+
+                if edited_fields:
+                    eff_item = item.model_copy(
+                        update={
+                            "title": eff_title,
+                            "handoff_summary": eff_summary,
+                            "todos": eff_todos,
+                            "status": eff_status,
+                            "branch": eff_branch,
+                            "redaction_count": eff_redaction_count,
+                        }
+                    )
+                    content_hash = self._compute_content_hash(
+                        eff_item,
+                        effective_pid=effective_pid,
+                        started_at=started_at,
+                        ended_at=ended_at,
+                    )
+                else:
+                    content_hash = source_hash
 
                 transcript_blob = None
                 if item.transcript:
@@ -1199,6 +1719,13 @@ class SQLiteStore:
                     patch_blob = self._write_blob(item.dirty_patch.encode("utf-8"))
                     has_dirty = 1
 
+                old_blobs: list[str | None] = []
+                if existing:
+                    if existing["transcript_blob_path"] and existing["transcript_blob_path"] != transcript_blob:
+                        old_blobs.append(str(existing["transcript_blob_path"]))
+                    if existing["patch_blob_path"] and existing["patch_blob_path"] != patch_blob:
+                        old_blobs.append(str(existing["patch_blob_path"]))
+
                 conn.execute(
                     """
                     INSERT INTO session_nodes (
@@ -1207,8 +1734,8 @@ class SQLiteStore:
                         title, handoff_summary, todos_json, files_json,
                         started_at, ended_at, updated_at,
                         transcript_blob_path, patch_blob_path,
-                        turn_count, redaction_count, content_hash
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        turn_count, redaction_count, content_hash, source_hash, edited_fields_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(node_id) DO UPDATE SET
                         short_label = excluded.short_label,
                         project_id = excluded.project_id,
@@ -1229,7 +1756,9 @@ class SQLiteStore:
                         patch_blob_path = excluded.patch_blob_path,
                         turn_count = excluded.turn_count,
                         redaction_count = excluded.redaction_count,
-                        content_hash = excluded.content_hash
+                        content_hash = excluded.content_hash,
+                        source_hash = excluded.source_hash,
+                        edited_fields_json = excluded.edited_fields_json
                     """,
                     (
                         node_id,
@@ -1238,15 +1767,15 @@ class SQLiteStore:
                         item.host_id,
                         item.agent,
                         item.source_session_id,
-                        item.branch or "main",
+                        eff_branch,
                         item.start_commit,
                         item.end_commit,
                         has_dirty,
-                        item.status,
+                        eff_status,
                         1 if item.is_merge else 0,
-                        item.title,
-                        item.handoff_summary,
-                        json.dumps(item.todos, ensure_ascii=False),
+                        eff_title,
+                        eff_summary,
+                        json.dumps(eff_todos, ensure_ascii=False),
                         json.dumps(item.files, ensure_ascii=False),
                         started_at,
                         ended_at,
@@ -1254,10 +1783,15 @@ class SQLiteStore:
                         transcript_blob,
                         patch_blob,
                         len(item.transcript),
-                        item.redaction_count,
+                        eff_redaction_count,
                         content_hash,
+                        source_hash,
+                        json.dumps(sorted(edited_fields)),
                     ),
                 )
+
+                if old_blobs:
+                    self._cleanup_orphan_blobs(conn, old_blobs)
 
                 if existing and str(existing["project_id"]) != effective_pid:
                     old_pid = str(existing["project_id"])
@@ -1272,8 +1806,8 @@ class SQLiteStore:
                     conn,
                     node_id,
                     effective_pid,
-                    item.title,
-                    item.handoff_summary,
+                    eff_title,
+                    eff_summary,
                     item.transcript,
                     item.files,
                 )
@@ -1409,16 +1943,24 @@ class SQLiteStore:
             if not row:
                 raise KeyError(f"Node not found: {node_id}")
 
+            try:
+                raw_ef = json.loads(str(row["edited_fields_json"] or "[]"))
+                edited_fields = {str(x) for x in raw_ef} if isinstance(raw_ef, list) else set()
+            except json.JSONDecodeError:
+                edited_fields = set()
+
             added_redactions = 0
             if req.title is not None:
                 title, c = redact_text(req.title)
                 added_redactions += sum(c.values())
+                edited_fields.add("title")
             else:
                 title = str(row["title"])
 
             if req.handoff_summary is not None:
                 summary, c = redact_text(req.handoff_summary)
                 added_redactions += sum(c.values())
+                edited_fields.add("handoff_summary")
             else:
                 summary = str(row["handoff_summary"])
 
@@ -1430,12 +1972,22 @@ class SQLiteStore:
                     cleaned_todos.append(ct)
                 todos_list = cleaned_todos
                 todos_json = json.dumps(cleaned_todos, ensure_ascii=False)
+                edited_fields.add("todos")
             else:
                 todos_json = str(row["todos_json"])
                 todos_list = json.loads(todos_json)
 
-            status = req.status if req.status is not None else str(row["status"])
-            branch = req.branch if req.branch is not None else str(row["branch"])
+            if req.status is not None:
+                status = req.status
+                edited_fields.add("status")
+            else:
+                status = str(row["status"])
+
+            if req.branch is not None:
+                branch = req.branch
+                edited_fields.add("branch")
+            else:
+                branch = str(row["branch"])
             new_redaction_count = int(row["redaction_count"]) + added_redactions
 
             # Refresh transcript/patch to recompute accurate content_hash & FTS
@@ -1487,16 +2039,114 @@ class SQLiteStore:
                 """
                 UPDATE session_nodes
                 SET title = ?, handoff_summary = ?, todos_json = ?, status = ?, branch = ?,
-                    redaction_count = ?, content_hash = ?, updated_at = ?
+                    redaction_count = ?, content_hash = ?, edited_fields_json = ?, updated_at = ?
                 WHERE node_id = ?
                 """,
-                (title, summary, todos_json, status, branch, new_redaction_count, new_hash, now, node_id),
+                (
+                    title,
+                    summary,
+                    todos_json,
+                    status,
+                    branch,
+                    new_redaction_count,
+                    new_hash,
+                    json.dumps(sorted(edited_fields)),
+                    now,
+                    node_id,
+                ),
             )
             if req.branch is not None and self._has_inferred_edges(conn, str(row["project_id"])):
                 self._reconcile_inferred_edges(conn, str(row["project_id"]))
             self._refresh_fts(conn, node_id, str(row["project_id"]), title, summary, transcript, files)
 
         return self.get_node_detail(node_id)
+
+    def _cleanup_orphan_blobs(
+        self, conn: sqlite3.Connection, candidate_paths: list[str | None]
+    ) -> int:
+        removed = 0
+        for rel in {p for p in candidate_paths if p}:
+            still_used = conn.execute(
+                "SELECT 1 FROM session_nodes WHERE transcript_blob_path = ? OR patch_blob_path = ? LIMIT 1",
+                (rel, rel),
+            ).fetchone()
+            if still_used:
+                continue
+            target = (self.blobs_dir / rel).resolve()
+            if self.blobs_dir not in target.parents:
+                continue
+            try:
+                if target.exists():
+                    target.unlink()
+                    removed += 1
+                    if target.parent != self.blobs_dir and not any(target.parent.iterdir()):
+                        target.parent.rmdir()
+            except OSError:
+                pass
+        return removed
+
+    def delete_node(self, node_ref: str) -> dict[str, object]:
+        node_id = self.resolve_node_id(node_ref)
+        now = utc_now_iso()
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT node_id, short_label, project_id, transcript_blob_path, patch_blob_path
+                FROM session_nodes
+                WHERE node_id = ?
+                """,
+                (node_id,),
+            ).fetchone()
+            if not row:
+                raise KeyError(f"Node not found: {node_id}")
+
+            pid = str(row["project_id"])
+            short_label = str(row["short_label"])
+            candidate_blobs = [row["transcript_blob_path"], row["patch_blob_path"]]
+
+            conn.execute("DELETE FROM sessions_fts WHERE node_id = ?", (node_id,))
+            conn.execute("DELETE FROM session_nodes WHERE node_id = ?", (node_id,))
+            if self._has_inferred_edges(conn, pid):
+                self._reconcile_inferred_edges(conn, pid)
+            conn.execute("UPDATE projects SET updated_at = ? WHERE project_id = ?", (now, pid))
+            blobs_removed = self._cleanup_orphan_blobs(conn, candidate_blobs)
+
+        return {
+            "deleted": True,
+            "node_id": node_id,
+            "short_label": short_label,
+            "project_id": pid,
+            "blobs_removed": blobs_removed,
+        }
+
+    def delete_project(self, project_ref: str) -> dict[str, object]:
+        with self._connect() as conn:
+            proj_row = self._resolve_project_row(conn, project_ref)
+            if not proj_row:
+                raise KeyError(f"Project not found: {project_ref}")
+            pid = str(proj_row["project_id"])
+            pname = str(proj_row["name"])
+
+            node_rows = conn.execute(
+                "SELECT transcript_blob_path, patch_blob_path FROM session_nodes WHERE project_id = ?",
+                (pid,),
+            ).fetchall()
+            candidate_blobs: list[str | None] = []
+            for nr in node_rows:
+                candidate_blobs.append(nr["transcript_blob_path"])
+                candidate_blobs.append(nr["patch_blob_path"])
+
+            conn.execute("DELETE FROM sessions_fts WHERE project_id = ?", (pid,))
+            conn.execute("DELETE FROM projects WHERE project_id = ?", (pid,))
+            blobs_removed = self._cleanup_orphan_blobs(conn, candidate_blobs)
+
+        return {
+            "deleted": True,
+            "project_id": pid,
+            "name": pname,
+            "deleted_nodes": len(node_rows),
+            "blobs_removed": blobs_removed,
+        }
 
     def list_projects(self) -> list[ProjectSummary]:
         cutoff_iso = (

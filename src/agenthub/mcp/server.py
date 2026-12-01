@@ -14,6 +14,7 @@ import httpx
 from agenthub import __version__
 from agenthub.config import ClientConfig, load_client_config
 from agenthub.models import MergeNodeRequest, SessionPushBatchRequest, UpdateNodeRequest
+from agenthub.outbox import NonRetryablePushError
 from agenthub.storage.sqlite_store import SQLiteStore
 from agenthub.sync_one import sync_single_session
 
@@ -307,6 +308,8 @@ class MCPHandler:
                 raise RuntimeError(f"无法连接 {self.cfg.server_url}: {exc}") from exc
             if resp.status_code == 401 and attempt == 0 and self._reload_config():
                 continue
+            if resp.status_code in (400, 404, 409, 422):
+                raise NonRetryablePushError(f"HTTP {resp.status_code}: {resp.text}")
             if resp.status_code >= 400:
                 raise RuntimeError(f"HTTP {resp.status_code}: {resp.text}")
             return resp.json()

@@ -403,6 +403,7 @@
     .tree-scroll {
       flex: 1;
       overflow-y: auto;
+      overflow-x: hidden;
       padding: 10px 14px;
     }
     .tree-footer {
@@ -435,19 +436,27 @@
       gap: 5px;
     }
 
-    .graph-wrap { position: relative; }
+    .graph-wrap {
+      position: relative;
+      width: 100%;
+      min-width: 0;
+    }
     .node-row {
       width: 100%;
+      max-width: 100%;
+      min-width: 0;
+      min-height: 54px;
       text-align: left;
       display: flex;
       flex-direction: column;
       justify-content: center;
-      padding: 6px 10px;
+      padding: 8px 10px;
       border-radius: 7px;
       border: 1px solid transparent;
       background: transparent;
       color: var(--fg);
       cursor: pointer;
+      overflow: hidden;
       transition: background 120ms ease, opacity 140ms ease, border-color 120ms ease;
     }
     .node-row:hover { background: var(--bg-subtle); }
@@ -459,27 +468,35 @@
     .node-row.very-dim { opacity: 0.24; }
     .node-top {
       display: flex;
-      align-items: center;
+      align-items: flex-start;
       justify-content: space-between;
       gap: 8px;
+      width: 100%;
       min-width: 0;
     }
     .node-title-wrap {
       display: flex;
-      align-items: center;
+      align-items: baseline;
       gap: 6px;
       min-width: 0;
+      flex: 1;
     }
     .node-label {
       font-family: var(--mono);
       font-weight: 700;
       white-space: nowrap;
+      flex-shrink: 0;
     }
     .node-title {
       font-weight: 500;
-      white-space: nowrap;
+      line-height: 1.35;
+      min-width: 0;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
       overflow: hidden;
-      text-overflow: ellipsis;
     }
     .branch-pill {
       flex-shrink: 0;
@@ -490,16 +507,35 @@
       background: var(--bg-subtle);
       border: 1px solid var(--border-muted);
       color: var(--fg-muted);
+      max-width: 110px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .node-sub {
       margin-top: 3px;
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 10px;
+      gap: 3px 10px;
+      width: 100%;
+      min-width: 0;
       font-size: 11.5px;
       color: var(--fg-muted);
-      white-space: nowrap;
+    }
+    .node-sub-host {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+      max-width: 160px;
       overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .node-sub-time {
+      margin-left: auto;
+      white-space: nowrap;
     }
     .dirty-tag {
       color: var(--warning);
@@ -987,7 +1023,9 @@
       'var(--lane-4)',
       'var(--lane-5)',
     ];
-    const ROW_H = 56;
+    const DEFAULT_ROW_H = 56;
+    const GRAPH_PAD_X = 14;
+    const GRAPH_RIGHT_PAD = 14;
 
     const state = {
       token: localStorage.getItem('agenthub_token') || '',
@@ -1304,15 +1342,75 @@
         `${state.graph.nodes.length} nodes · ${state.graph.branches.length} branches · ${hosts.length} hosts`;
     }
 
-    function buildEdgePath(pIdx, pLane, cIdx, cLane, laneStep, opts = {}) {
-      const x1 = 16 + pLane * laneStep;
-      const y1 = pIdx * ROW_H + ROW_H / 2;
-      const x2 = 16 + cLane * laneStep;
-      const y2 = cIdx * ROW_H + ROW_H / 2;
+    function computeVisualLanes(nodes, edges) {
+      const idxById = new Map(nodes.map((n, i) => [n.node_id, i]));
+      const spans = new Map();
+      const ensureSpan = (track, idx) => {
+        const cur = spans.get(track);
+        if (!cur) spans.set(track, { start: idx, end: idx });
+        else {
+          if (idx < cur.start) cur.start = idx;
+          if (idx > cur.end) cur.end = idx;
+        }
+      };
+
+      nodes.forEach((n, idx) => ensureSpan(n.lane || 0, idx));
+      edges.forEach(e => {
+        const pIdx = idxById.get(e.parent_id);
+        const cIdx = idxById.get(e.child_id);
+        if (pIdx === undefined || cIdx === undefined) return;
+        const pTrack = nodes[pIdx].lane || 0;
+        const cTrack = nodes[cIdx].lane || 0;
+        const lo = Math.min(pIdx, cIdx);
+        const hi = Math.max(pIdx, cIdx);
+        if (pTrack === cTrack) {
+          ensureSpan(pTrack, lo);
+          ensureSpan(pTrack, hi);
+        } else {
+          ensureSpan(cTrack, lo);
+          ensureSpan(cTrack, hi);
+        }
+      });
+
+      const trackToVisual = new Map();
+      const laneEnds = [];
+      if (spans.has(0)) {
+        trackToVisual.set(0, 0);
+        laneEnds[0] = spans.get(0).end;
+      }
+
+      const ordered = [...spans.entries()]
+        .filter(([track]) => track !== 0)
+        .sort((a, b) => a[1].start - b[1].start || a[1].end - b[1].end || a[0] - b[0]);
+
+      for (const [track, span] of ordered) {
+        let assigned = -1;
+        for (let v = 1; v < laneEnds.length; v++) {
+          if (laneEnds[v] < span.start) {
+            assigned = v;
+            break;
+          }
+        }
+        if (assigned === -1) {
+          assigned = Math.max(1, laneEnds.length);
+        }
+        laneEnds[assigned] = span.end;
+        trackToVisual.set(track, assigned);
+      }
+
+      return nodes.map(n => trackToVisual.get(n.lane || 0) ?? 0);
+    }
+
+    function buildEdgePath(pIdx, pLane, cIdx, cLane, laneStep, rowCenters, rowHeights, opts = {}) {
+      const x1 = GRAPH_PAD_X + pLane * laneStep;
+      const y1 = rowCenters[pIdx] ?? (pIdx * DEFAULT_ROW_H + DEFAULT_ROW_H / 2);
+      const x2 = GRAPH_PAD_X + cLane * laneStep;
+      const y2 = rowCenters[cIdx] ?? (cIdx * DEFAULT_ROW_H + DEFAULT_ROW_H / 2);
+      const pH = rowHeights[pIdx] ?? DEFAULT_ROW_H;
+      const cH = rowHeights[cIdx] ?? DEFAULT_ROW_H;
       if (x1 === x2) {
         if (y2 >= y1) return `M ${x1} ${y1} L ${x2} ${y2}`;
-        // Rare upward explicit edge on same lane: bow gently to the right so it stays visible
-        const bowX = x1 + Math.max(10, laneStep * 0.65);
+        const bowX = x1 + Math.max(8, laneStep * 0.65);
         const midY = (y1 + y2) / 2;
         return `M ${x1} ${y1} C ${bowX} ${midY}, ${bowX} ${midY}, ${x2} ${y2}`;
       }
@@ -1321,22 +1419,94 @@
           const midY = (y1 + y2) / 2;
           return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
         }
-        // Forking out to a new/outer lane: peel away right after parent so the fork never passes through intermediate dots on pLane
         if (!opts.isMerge && cLane > pLane && !opts.childLaneBlocked) {
-          const curveEndY = y1 + ROW_H * 0.86;
-          const ctrl1Y = y1 + ROW_H * 0.48;
-          const ctrl2Y = y1 + ROW_H * 0.38;
+          const curveEndY = y1 + Math.min(pH * 0.86, (y2 - y1) * 0.65);
+          const ctrl1Y = y1 + (curveEndY - y1) * 0.55;
+          const ctrl2Y = y1 + (curveEndY - y1) * 0.44;
           return `M ${x1} ${y1} C ${x1} ${ctrl1Y}, ${x2} ${ctrl2Y}, ${x2} ${curveEndY} L ${x2} ${y2}`;
         }
-        // Merging in (or child lane occupied between rows): run along parent lane then tuck into child
-        const curveStartY = y2 - ROW_H * 0.86;
-        const ctrl1Y = y2 - ROW_H * 0.38;
-        const ctrl2Y = y2 - ROW_H * 0.48;
+        const curveStartY = y2 - Math.min(cH * 0.86, (y2 - y1) * 0.65);
+        const ctrl1Y = y2 - (y2 - curveStartY) * 0.44;
+        const ctrl2Y = y2 - (y2 - curveStartY) * 0.55;
         return `M ${x1} ${y1} L ${x1} ${curveStartY} C ${x1} ${ctrl1Y}, ${x2} ${ctrl2Y}, ${x2} ${y2}`;
       }
-      // Graceful curve for rare out-of-order explicit parent/child rows (y1 >= y2)
       const midY = (y1 + y2) / 2;
       return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
+    }
+
+    let treeResizeObserver = null;
+    let treeResizeRaf = 0;
+
+    function drawGraphSvg(container, nodes, edges, visualLanes, idxById, byId, ancestors, laneStep, svgW) {
+      const wrap = container.querySelector('.graph-wrap');
+      const svg = container.querySelector('.graph-svg');
+      if (!wrap || !svg) return;
+
+      const rowEls = [...wrap.querySelectorAll('.node-row')];
+      const rowCenters = rowEls.map(el => el.offsetTop + el.offsetHeight / 2);
+      const rowHeights = rowEls.map(el => el.offsetHeight);
+      const svgH = Math.max(wrap.scrollHeight, nodes.length * DEFAULT_ROW_H);
+
+      const laneRowSets = new Map();
+      visualLanes.forEach((lane, idx) => {
+        if (!laneRowSets.has(lane)) laneRowSets.set(lane, new Set());
+        laneRowSets.get(lane).add(idx);
+      });
+      function hasNodeBetween(lane, fromIdx, toIdx) {
+        const rows = laneRowSets.get(lane);
+        if (!rows) return false;
+        const lo = Math.min(fromIdx, toIdx);
+        const hi = Math.max(fromIdx, toIdx);
+        for (let r = lo + 1; r < hi; r++) {
+          if (rows.has(r)) return true;
+        }
+        return false;
+      }
+
+      let dimEdgesSvg = '';
+      let activeEdgesSvg = '';
+      edges.forEach(e => {
+        const p = byId.get(e.parent_id);
+        const c = byId.get(e.child_id);
+        if (!p || !c) return;
+        const pIdx = idxById.get(p.node_id);
+        const cIdx = idxById.get(c.node_id);
+        const pLane = visualLanes[pIdx] ?? 0;
+        const cLane = visualLanes[cIdx] ?? 0;
+        const onChain = ancestors.has(p.node_id) && ancestors.has(c.node_id);
+        const edgeOwner = (c.is_merge && pLane !== cLane) ? p : c;
+        const color = getAgent(edgeOwner.agent).haloColor;
+        const dash = e.edge_type === 'git_inferred' ? 'stroke-dasharray="4 3"' : '';
+        const d = buildEdgePath(pIdx, pLane, cIdx, cLane, laneStep, rowCenters, rowHeights, {
+          isMerge: Boolean(c.is_merge),
+          childLaneBlocked: hasNodeBetween(cLane, pIdx, cIdx),
+        });
+        const pathMarkup = `<path d="${d}" fill="none" stroke="${color}" stroke-width="${onChain ? 2.4 : 1.5}" ${dash} stroke-linecap="round" opacity="${onChain ? 1 : 0.34}" />`;
+        if (onChain) {
+          activeEdgesSvg += pathMarkup;
+        } else {
+          dimEdgesSvg += pathMarkup;
+        }
+      });
+
+      const dotR = laneStep < 12 ? 3.5 : 4.5;
+      const selDotR = laneStep < 12 ? 4.5 : 5.5;
+      let dotsSvg = '';
+      nodes.forEach((n, idx) => {
+        const cx = GRAPH_PAD_X + (visualLanes[idx] ?? 0) * laneStep;
+        const cy = rowCenters[idx] ?? (idx * DEFAULT_ROW_H + DEFAULT_ROW_H / 2);
+        const isSel = n.node_id === state.selectedNodeId;
+        const onChain = ancestors.has(n.node_id);
+        const ag = getAgent(n.agent);
+        if (isSel) {
+          dotsSvg += `<circle cx="${cx}" cy="${cy}" r="${selDotR + 4}" fill="${ag.haloColor}" opacity="0.22" />`;
+        }
+        dotsSvg += `<circle cx="${cx}" cy="${cy}" r="${isSel ? selDotR : dotR}" fill="${ag.color}" stroke="${ag.stroke}" stroke-width="1.5" opacity="${onChain ? 1 : 0.38}" />`;
+      });
+
+      svg.setAttribute('width', String(svgW));
+      svg.setAttribute('height', String(svgH));
+      svg.innerHTML = `${dimEdgesSvg}${activeEdgesSvg}${dotsSvg}`;
     }
 
     function renderTree() {
@@ -1360,67 +1530,14 @@
       const byId = new Map(nodes.map(n => [n.node_id, n]));
       const ancestors = getAncestorsSet(state.selectedNodeId);
 
-      const maxLane = Math.max(0, ...nodes.map(n => n.lane || 0));
-      const laneStep = maxLane > 0 ? Math.max(12, Math.min(22, Math.floor(148 / maxLane))) : 22;
-      const svgW = Math.min(188, Math.max(52, 34 + maxLane * laneStep));
-      const svgH = nodes.length * ROW_H;
-
-      const laneRowSets = new Map();
-      nodes.forEach((n, idx) => {
-        const lane = n.lane || 0;
-        if (!laneRowSets.has(lane)) laneRowSets.set(lane, new Set());
-        laneRowSets.get(lane).add(idx);
-      });
-      function hasNodeBetween(lane, fromIdx, toIdx) {
-        const rows = laneRowSets.get(lane);
-        if (!rows) return false;
-        const lo = Math.min(fromIdx, toIdx);
-        const hi = Math.max(fromIdx, toIdx);
-        for (let r = lo + 1; r < hi; r++) {
-          if (rows.has(r)) return true;
-        }
-        return false;
-      }
-
-      let dimEdgesSvg = '';
-      let activeEdgesSvg = '';
-      edges.forEach(e => {
-        const p = byId.get(e.parent_id);
-        const c = byId.get(e.child_id);
-        if (!p || !c) return;
-        const pIdx = idxById.get(p.node_id);
-        const cIdx = idxById.get(c.node_id);
-        const pLane = p.lane || 0;
-        const cLane = c.lane || 0;
-        const onChain = ancestors.has(p.node_id) && ancestors.has(c.node_id);
-        const edgeOwner = (c.is_merge && pLane !== cLane) ? p : c;
-        const color = getAgent(edgeOwner.agent).haloColor;
-        const dash = e.edge_type === 'git_inferred' ? 'stroke-dasharray="4 3"' : '';
-        const d = buildEdgePath(pIdx, pLane, cIdx, cLane, laneStep, {
-          isMerge: Boolean(c.is_merge),
-          childLaneBlocked: hasNodeBetween(cLane, pIdx, cIdx),
-        });
-        const pathMarkup = `<path d="${d}" fill="none" stroke="${color}" stroke-width="${onChain ? 2.4 : 1.6}" ${dash} stroke-linecap="round" opacity="${onChain ? 1 : 0.34}" />`;
-        if (onChain) {
-          activeEdgesSvg += pathMarkup;
-        } else {
-          dimEdgesSvg += pathMarkup;
-        }
-      });
-      const edgesSvg = dimEdgesSvg + activeEdgesSvg;
-
-      let dotsSvg = '';
-      nodes.forEach((n, idx) => {
-        const cx = 16 + (n.lane || 0) * laneStep;
-        const cy = idx * ROW_H + ROW_H / 2;
-        const isSel = n.node_id === state.selectedNodeId;
-        const onChain = ancestors.has(n.node_id);
-        const ag = getAgent(n.agent);
-        if (isSel) {
-          dotsSvg += `<circle cx="${cx}" cy="${cy}" r="9.5" fill="${ag.haloColor}" opacity="0.22" />`;
-        }
-        dotsSvg += `<circle cx="${cx}" cy="${cy}" r="${isSel ? 5.5 : 4.5}" fill="${ag.color}" stroke="${ag.stroke}" stroke-width="1.5" opacity="${onChain ? 1 : 0.38}" />`;
-      });
+      const visualLanes = computeVisualLanes(nodes, edges);
+      const maxLane = Math.max(0, ...visualLanes);
+      const containerW = container.clientWidth || 420;
+      const maxGraphW = Math.max(52, Math.min(188, Math.floor(containerW * 0.34)));
+      const laneStep = maxLane > 0
+        ? Math.max(8, Math.min(20, Math.floor((maxGraphW - GRAPH_PAD_X - GRAPH_RIGHT_PAD) / maxLane)))
+        : 20;
+      const svgW = Math.max(42, GRAPH_PAD_X + maxLane * laneStep + GRAPH_RIGHT_PAD);
 
       const rowsHtml = nodes.map(n => {
         const ag = getAgent(n.agent);
@@ -1437,35 +1554,52 @@
           ? `<span class="dirty-tag">● dirty patch</span>`
           : (n.end_commit ? `<span class="mono">code@${escapeHtml(n.end_commit.slice(0, 7))}</span>` : '');
         return `
-          <button class="${cls}" data-node="${escapeHtml(n.node_id)}" style="height:${ROW_H}px;padding-left:${svgW + 6}px" type="button">
+          <button class="${cls}" data-node="${escapeHtml(n.node_id)}" style="padding-left:${svgW + 6}px" type="button">
             <div class="node-top">
               <div class="node-title-wrap">
                 <span class="node-label" style="color:${ag.textColor}">${n.is_merge ? '🔀 ' : ''}${escapeHtml(n.short_label)}</span>
                 <span class="node-title">${escapeHtml(n.title)}</span>
               </div>
-              <span class="branch-pill">${escapeHtml(n.branch)}</span>
+              <span class="branch-pill" title="${escapeHtml(n.branch)}">${escapeHtml(n.branch)}</span>
             </div>
             <div class="node-sub">
-              <span style="display:inline-flex;align-items:center;gap:4px">
+              <span class="node-sub-host" title="${escapeHtml(n.host_id)}">
                 <span class="dot ${host && host.online ? 'dot-online' : 'dot-offline'}"></span>
                 ${escapeHtml(n.host_id)}
               </span>
               <span>${ag.icon} ${escapeHtml(ag.label)}</span>
               ${gitRef}
-              <span class="mono" style="margin-left:auto">${formatShortTime(n.ended_at)}</span>
+              <span class="mono node-sub-time">${formatShortTime(n.ended_at)}</span>
             </div>
           </button>
         `;
       }).join('');
 
       container.innerHTML = `
-        <div class="graph-wrap" style="min-height:${svgH}px">
-          <svg width="${svgW}" height="${svgH}" style="position:absolute;left:0;top:0;pointer-events:none">
-            ${edgesSvg}${dotsSvg}
-          </svg>
+        <div class="graph-wrap">
+          <svg class="graph-svg" width="${svgW}" height="${nodes.length * DEFAULT_ROW_H}" style="position:absolute;left:0;top:0;pointer-events:none"></svg>
           <div>${rowsHtml}</div>
         </div>
       `;
+
+      drawGraphSvg(container, nodes, edges, visualLanes, idxById, byId, ancestors, laneStep, svgW);
+
+      if (typeof ResizeObserver !== 'undefined') {
+        if (treeResizeObserver) treeResizeObserver.disconnect();
+        let lastW = containerW;
+        treeResizeObserver = new ResizeObserver(() => {
+          const nextW = container.clientWidth || 0;
+          if (state.viewMode !== 'graph' || nextW <= 0 || nextW === lastW) return;
+          lastW = nextW;
+          if (treeResizeRaf) cancelAnimationFrame(treeResizeRaf);
+          treeResizeRaf = requestAnimationFrame(() => {
+            if (state.viewMode === 'graph' && state.graph && state.graph.nodes.length) {
+              renderGraphView(container);
+            }
+          });
+        });
+        treeResizeObserver.observe(container);
+      }
 
       container.querySelectorAll('[data-node]').forEach(btn => {
         btn.addEventListener('click', () => loadNodeDetail(btn.dataset.node));
@@ -1544,6 +1678,7 @@
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
             <button id="btn-edit-node" class="btn" style="padding:2px 7px;font-size:11px" type="button" title="编辑标题/状态/摘要/待办">✎ 编辑</button>
+            <button id="btn-delete-node" class="btn" style="padding:2px 7px;font-size:11px;color:var(--danger)" type="button" title="删除此节点">🗑 删除</button>
             <span class="mono muted" style="font-size:11.5px">${formatShortTime(n.ended_at)}</span>
           </div>
         </div>
@@ -1560,6 +1695,10 @@
       const editBtn = document.getElementById('btn-edit-node');
       if (editBtn) {
         editBtn.addEventListener('click', openEditNodeModal);
+      }
+      const deleteBtn = document.getElementById('btn-delete-node');
+      if (deleteBtn) {
+        deleteBtn.addEventListener('click', deleteCurrentNode);
       }
 
       document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -1676,6 +1815,22 @@
     });
 
     // Edit Node modal
+    async function deleteCurrentNode() {
+      const n = state.nodeDetail;
+      if (!n) return;
+      if (!confirm(`确定删除节点 [${n.short_label}] ${n.title} 吗？该操作不可撤销。`)) {
+        return;
+      }
+      try {
+        await api(`/api/nodes/${encodeURIComponent(n.node_id)}`, { method: 'DELETE' });
+        state.selectedNodeId = null;
+        state.nodeDetail = null;
+        await loadHealthAndProjects();
+      } catch (e) {
+        alert('删除节点失败: ' + e.message);
+      }
+    }
+
     function openEditNodeModal() {
       const n = state.nodeDetail;
       if (!n) return;

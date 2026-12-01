@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from agenthub.adapters.base import BaseAdapter, ScannedSession, derive_title
+from agenthub.adapters.base import BaseAdapter, ScannedSession, derive_title, infer_effective_cwd
 from agenthub.models import TranscriptTurn
 
 _CLAUDE_META_PREFIXES = (
@@ -180,12 +180,13 @@ class ClaudeCodeAdapter(BaseAdapter):
         if not turns:
             return None
 
+        effective_cwd = infer_effective_cwd(cwd, files)
         return ScannedSession(
             agent="claude-code",
             source_session_id=session_id,
             title=derive_title(turns, f"claude-{session_id[:8]}"),
             turns=turns,
-            cwd=cwd,
+            cwd=effective_cwd,
             branch=branch,
             files=files[:40],
             parent_refs=parent_refs,

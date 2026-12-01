@@ -630,3 +630,82 @@ def test_windows_hook_marker_cleanup_and_drive_uri_decode():
     cleaned = _strip_claude_agenthub_hooks(entries)
     assert cleaned == [{"hooks": [{"type": "command", "command": "/usr/bin/true"}]}]
 
+
+def test_outbox_isolates_poison_pill_and_sync_one_rejects_4xx(tmp_path: Path):
+    from agenthub.outbox import (
+        NonRetryablePushError,
+        enqueue_session,
+        flush_outbox,
+        get_deadletter_dir,
+    )
+
+    data_dir = tmp_path / "hub_poison"
+    outbox_dir = get_outbox_dir(data_dir)
+    store = SQLiteStore(data_dir)
+
+    good1 = SessionPushItem(
+        project_id="dir:test_outbox",
+        project_name="test_outbox",
+        host_id="MacBook",
+        agent="antigravity",
+        source_session_id="good-1",
+        title="Good 1",
+        transcript=[TranscriptTurn(role="user", text="ok 1")],
+    )
+    poison = SessionPushItem(
+        node_id="node_poison_bad",
+        project_id="dir:test_outbox",
+        project_name="test_outbox",
+        host_id="MacBook",
+        agent="antigravity",
+        source_session_id="poison-sess",
+        title="Poison pill",
+        transcript=[TranscriptTurn(role="user", text="bad")],
+    )
+    good2 = SessionPushItem(
+        project_id="dir:test_outbox",
+        project_name="test_outbox",
+        host_id="MacBook",
+        agent="antigravity",
+        source_session_id="good-2",
+        title="Good 2",
+        transcript=[TranscriptTurn(role="user", text="ok 2")],
+    )
+    enqueue_session(outbox_dir, good1)
+    enqueue_session(outbox_dir, poison)
+    enqueue_session(outbox_dir, good2)
+    assert count_outbox(outbox_dir) == 3
+
+    def _selective_push(batch: SessionPushBatchRequest):
+        if any(s.source_session_id == "poison-sess" for s in batch.sessions):
+            raise NonRetryablePushError("HTTP 409: Conflicting node_id")
+        return store.push_sessions(batch).model_dump()
+
+    flushed, remaining = flush_outbox(outbox_dir, _selective_push, batch_size=10)
+    assert flushed == 2
+    assert remaining == 0
+    assert count_outbox(outbox_dir) == 0
+    assert store.stats()["nodes"] == 2
+    dead_files = list(get_deadletter_dir(outbox_dir).glob("*.json"))
+    assert len(dead_files) == 1
+
+    # sync_single_session must NOT enqueue non-retryable 4xx rejections into outbox
+    proj = tmp_path / "proj_rej"
+    proj.mkdir()
+    tf = _write_antigravity_transcript(
+        tmp_path / "conv-rej" / ".system_generated" / "logs" / "transcript.jsonl",
+        user_text="Trigger 409",
+        agent_text="Rejected.",
+    )
+    cfg = ClientConfig(host_id="MacBook", data_dir=data_dir)
+    res_rej = sync_single_session(
+        cfg,
+        lambda _b: (_ for _ in ()).throw(NonRetryablePushError("HTTP 409: Conflict")),
+        session_id="conv-rej",
+        agent="antigravity",
+        transcript_path=tf,
+        cwd=str(proj),
+        queue_on_error=True,
+    )
+    assert res_rej.status == "rejected"
+    assert count_outbox(outbox_dir) == 0

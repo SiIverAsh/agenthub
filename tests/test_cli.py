@@ -160,3 +160,32 @@ def test_serve_init_token_does_not_override_env_token(tmp_path: Path, monkeypatc
     rc = cli_main.main(["serve", "--data-dir", str(tmp_path / "srv"), "--init-token"])
     assert rc == 0
     assert captured["token"] == "aghub_from_env_1234567890"
+
+
+def test_cli_delete_node_and_delete_project(tmp_path: Path, monkeypatch, capsys):
+    data_dir = tmp_path / "cli_del_data"
+    cfg_path = tmp_path / "cli_del_cfg.toml"
+    monkeypatch.setenv("AGENTHUB_CONFIG", str(cfg_path))
+    monkeypatch.setenv("AGENTHUB_DATA_DIR", str(data_dir))
+
+    store = SQLiteStore(data_dir)
+    store.seed_demo_paper_draft()
+    assert store.stats()["nodes"] == 5
+
+    # delete-node removes S3
+    rc = cli_main.main(["delete-node", "S3", "--local-db"])
+    assert rc == 0
+    assert "Deleted node [S3]" in capsys.readouterr().out
+    assert store.stats()["nodes"] == 4
+
+    # delete-project without --yes fails cleanly
+    rc_no = cli_main.main(["delete-project", "paper_draft", "--local-db"])
+    assert rc_no == 1
+    assert "--yes" in capsys.readouterr().err
+    assert store.stats()["projects"] == 1
+
+    # delete-project with --yes purges project and all remaining nodes
+    rc_yes = cli_main.main(["delete-project", "paper_draft", "--yes", "--local-db"])
+    assert rc_yes == 0
+    assert "deleted_nodes=4" in capsys.readouterr().out
+    assert store.stats() == {"projects": 0, "hosts": 3, "nodes": 0}

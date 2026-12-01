@@ -35,9 +35,31 @@ def test_normalize_remote_url():
         == "github.com/exampleorg/agenthub"
     )
     assert (
+        normalize_remote_url("ssh://git@ssh.github.com:443/ExampleOrg/AgentHub.git")
+        == "github.com/exampleorg/agenthub"
+    )
+    assert (
+        normalize_remote_url("git@github.com-work:ExampleOrg/AgentHub.git")
+        == "github.com/exampleorg/agenthub"
+    )
+    assert normalize_remote_url("/tmp/local_bare_repo") is None
+    assert normalize_remote_url("file:///tmp/local_bare_repo") is None
+    assert (
         normalize_remote_url("https://gitlab.example.com:8443/team/repo.git/")
         == "gitlab.example.com/team/repo"
     )
+
+
+def test_deleted_subdir_inside_github_repo_still_resolves_repo(tmp_path: Path):
+    repo = tmp_path / "agenthub"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "remote", "add", "origin", "git@github.com:ExampleOrg/AgentHub.git")
+
+    deleted_subdir = repo / "packages" / "removed_module"
+    anchor = resolve_project_anchor(deleted_subdir)
+    assert anchor.project_id == "github:exampleorg/agenthub"
+    assert anchor.name == "exampleorg/agenthub"
 
 
 def test_github_remote_aligns_different_folder_names_and_ssh_vs_https(tmp_path: Path):
@@ -119,17 +141,24 @@ def test_write_project_anchor_links_two_non_git_folders(tmp_path: Path):
     assert anchor_b.name == "vlm_notes"
 
 
-def test_non_git_same_basename_different_paths_do_not_collide(tmp_path: Path):
-    dir_a = tmp_path / "work" / "docs"
+def test_non_git_same_basename_different_paths_merge_by_name(tmp_path: Path):
+    dir_a = tmp_path / "work" / "Docs"
     dir_b = tmp_path / "personal" / "docs"
     dir_a.mkdir(parents=True)
     dir_b.mkdir(parents=True)
 
     anchor_a = resolve_project_anchor(dir_a)
     anchor_b = resolve_project_anchor(dir_b)
-    assert anchor_a.name == "docs"
+    assert anchor_a.name == "Docs"
     assert anchor_b.name == "docs"
-    assert anchor_a.project_id != anchor_b.project_id
+    assert anchor_a.project_id == anchor_b.project_id
+    assert anchor_a.project_id.startswith("dir:")
+
+    # Explicit .agenthub-project still disambiguates same-name folders when desired
+    write_project_anchor(dir_b, project_id="anchor:personal-docs", name="personal_docs")
+    anchor_b_explicit = resolve_project_anchor(dir_b)
+    assert anchor_b_explicit.project_id == "anchor:personal-docs"
+    assert anchor_b_explicit.project_id != anchor_a.project_id
 
 
 def test_capture_dirty_patch_includes_untracked_text_and_applies_cleanly(tmp_path: Path):

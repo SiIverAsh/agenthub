@@ -22,6 +22,7 @@ from agenthub.outbox import (
     flush_outbox,
     get_debounce_dir,
     get_outbox_dir,
+    is_non_retryable_error,
     mark_pushed,
     should_debounce,
 )
@@ -161,6 +162,16 @@ def sync_single_session(
     try:
         resp = push_fn(SessionPushBatchRequest(sessions=[cleaned], infer_git_edges=infer_git_edges))
     except Exception as exc:
+        if is_non_retryable_error(exc):
+            if queue_on_error:
+                return SyncOneResult(
+                    status="rejected",
+                    project_id=cleaned.project_id,
+                    redaction_count=redaction_total,
+                    outbox_remaining=count_outbox(outbox_dir),
+                    error=str(exc),
+                )
+            raise
         if queue_on_error:
             enqueue_session(outbox_dir, cleaned)
             return SyncOneResult(

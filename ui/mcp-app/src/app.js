@@ -4,7 +4,9 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 
-const ROW_H = 54;
+const DEFAULT_ROW_H = 54;
+const GRAPH_PAD_X = 12;
+const GRAPH_RIGHT_PAD = 12;
 
 const AGENTS = {
   antigravity: { label: 'Antigravity', icon: '✦', color: '#818cf8', stroke: '#c7d2fe', haloColor: '#6366f1', textColor: '#a5b4fc' },
@@ -211,14 +213,75 @@ function renderRepoBar() {
   });
 }
 
-function buildEdgePath(pIdx, pLane, cIdx, cLane, laneStep, opts = {}) {
-  const x1 = 14 + pLane * laneStep;
-  const y1 = pIdx * ROW_H + ROW_H / 2;
-  const x2 = 14 + cLane * laneStep;
-  const y2 = cIdx * ROW_H + ROW_H / 2;
+function computeVisualLanes(nodes, edges) {
+  const idxById = new Map(nodes.map((n, i) => [n.node_id, i]));
+  const spans = new Map();
+  const ensureSpan = (track, idx) => {
+    const cur = spans.get(track);
+    if (!cur) spans.set(track, { start: idx, end: idx });
+    else {
+      if (idx < cur.start) cur.start = idx;
+      if (idx > cur.end) cur.end = idx;
+    }
+  };
+
+  nodes.forEach((n, idx) => ensureSpan(n.lane || 0, idx));
+  edges.forEach((e) => {
+    const pIdx = idxById.get(e.parent_id);
+    const cIdx = idxById.get(e.child_id);
+    if (pIdx === undefined || cIdx === undefined) return;
+    const pTrack = nodes[pIdx].lane || 0;
+    const cTrack = nodes[cIdx].lane || 0;
+    const lo = Math.min(pIdx, cIdx);
+    const hi = Math.max(pIdx, cIdx);
+    if (pTrack === cTrack) {
+      ensureSpan(pTrack, lo);
+      ensureSpan(pTrack, hi);
+    } else {
+      ensureSpan(cTrack, lo);
+      ensureSpan(cTrack, hi);
+    }
+  });
+
+  const trackToVisual = new Map();
+  const laneEnds = [];
+  if (spans.has(0)) {
+    trackToVisual.set(0, 0);
+    laneEnds[0] = spans.get(0).end;
+  }
+
+  const ordered = [...spans.entries()]
+    .filter(([track]) => track !== 0)
+    .sort((a, b) => a[1].start - b[1].start || a[1].end - b[1].end || a[0] - b[0]);
+
+  for (const [track, span] of ordered) {
+    let assigned = -1;
+    for (let v = 1; v < laneEnds.length; v++) {
+      if (laneEnds[v] < span.start) {
+        assigned = v;
+        break;
+      }
+    }
+    if (assigned === -1) {
+      assigned = Math.max(1, laneEnds.length);
+    }
+    laneEnds[assigned] = span.end;
+    trackToVisual.set(track, assigned);
+  }
+
+  return nodes.map((n) => trackToVisual.get(n.lane || 0) ?? 0);
+}
+
+function buildEdgePath(pIdx, pLane, cIdx, cLane, laneStep, rowCenters, rowHeights, opts = {}) {
+  const x1 = GRAPH_PAD_X + pLane * laneStep;
+  const y1 = rowCenters[pIdx] ?? (pIdx * DEFAULT_ROW_H + DEFAULT_ROW_H / 2);
+  const x2 = GRAPH_PAD_X + cLane * laneStep;
+  const y2 = rowCenters[cIdx] ?? (cIdx * DEFAULT_ROW_H + DEFAULT_ROW_H / 2);
+  const pH = rowHeights[pIdx] ?? DEFAULT_ROW_H;
+  const cH = rowHeights[cIdx] ?? DEFAULT_ROW_H;
   if (x1 === x2) {
     if (y2 >= y1) return `M ${x1} ${y1} L ${x2} ${y2}`;
-    const bowX = x1 + Math.max(10, laneStep * 0.65);
+    const bowX = x1 + Math.max(8, laneStep * 0.65);
     const midY = (y1 + y2) / 2;
     return `M ${x1} ${y1} C ${bowX} ${midY}, ${bowX} ${midY}, ${x2} ${y2}`;
   }
@@ -228,45 +291,31 @@ function buildEdgePath(pIdx, pLane, cIdx, cLane, laneStep, opts = {}) {
       return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
     }
     if (!opts.isMerge && cLane > pLane && !opts.childLaneBlocked) {
-      const curveEndY = y1 + ROW_H * 0.86;
-      return `M ${x1} ${y1} C ${x1} ${y1 + ROW_H * 0.48}, ${x2} ${y1 + ROW_H * 0.38}, ${x2} ${curveEndY} L ${x2} ${y2}`;
+      const curveEndY = y1 + Math.min(pH * 0.86, (y2 - y1) * 0.65);
+      return `M ${x1} ${y1} C ${x1} ${y1 + (curveEndY - y1) * 0.55}, ${x2} ${y1 + (curveEndY - y1) * 0.44}, ${x2} ${curveEndY} L ${x2} ${y2}`;
     }
-    const curveStartY = y2 - ROW_H * 0.86;
-    return `M ${x1} ${y1} L ${x1} ${curveStartY} C ${x1} ${y2 - ROW_H * 0.38}, ${x2} ${y2 - ROW_H * 0.48}, ${x2} ${y2}`;
+    const curveStartY = y2 - Math.min(cH * 0.86, (y2 - y1) * 0.65);
+    return `M ${x1} ${y1} L ${x1} ${curveStartY} C ${x1} ${y2 - (y2 - curveStartY) * 0.44}, ${x2} ${y2 - (y2 - curveStartY) * 0.55}, ${x2} ${y2}`;
   }
   const midY = (y1 + y2) / 2;
   return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
 }
 
-function renderTree() {
-  const container = document.getElementById('tree-scroll');
-  if (!state.graph?.nodes?.length) {
-    container.innerHTML = `<div class="empty-state">该项目暂无会话节点</div>`;
-    return;
-  }
-  if (state.viewMode === 'hosts') {
-    renderHostsView(container);
-  } else {
-    renderGraphView(container);
-  }
-}
+let treeResizeObserver = null;
+let treeResizeRaf = 0;
 
-function renderGraphView(container) {
-  const nodes = state.graph.nodes;
-  const edges = state.graph.edges || [];
-  const hostsById = new Map((state.graph.hosts || []).map((h) => [h.host_id, h]));
-  const idxById = new Map(nodes.map((n, i) => [n.node_id, i]));
-  const byId = new Map(nodes.map((n) => [n.node_id, n]));
-  const ancestors = getAncestorsSet(state.selectedNodeId);
+function drawGraphSvg(container, nodes, edges, visualLanes, idxById, byId, ancestors, laneStep, svgW) {
+  const wrap = container.querySelector('.graph-wrap');
+  const svg = container.querySelector('.graph-svg');
+  if (!wrap || !svg) return;
 
-  const maxLane = Math.max(0, ...nodes.map((n) => n.lane || 0));
-  const laneStep = maxLane > 0 ? Math.max(12, Math.min(20, Math.floor(110 / maxLane))) : 20;
-  const svgW = Math.min(140, Math.max(42, 30 + maxLane * laneStep));
-  const svgH = nodes.length * ROW_H;
+  const rowEls = [...wrap.querySelectorAll('.node-row')];
+  const rowCenters = rowEls.map((el) => el.offsetTop + el.offsetHeight / 2);
+  const rowHeights = rowEls.map((el) => el.offsetHeight);
+  const svgH = Math.max(wrap.scrollHeight, nodes.length * DEFAULT_ROW_H);
 
   const laneRowSets = new Map();
-  nodes.forEach((n, idx) => {
-    const lane = n.lane || 0;
+  visualLanes.forEach((lane, idx) => {
     if (!laneRowSets.has(lane)) laneRowSets.set(lane, new Set());
     laneRowSets.get(lane).add(idx);
   });
@@ -290,33 +339,70 @@ function renderGraphView(container) {
     if (!p || !c) return;
     const pIdx = idxById.get(p.node_id);
     const cIdx = idxById.get(c.node_id);
-    const pLane = p.lane || 0;
-    const cLane = c.lane || 0;
+    const pLane = visualLanes[pIdx] ?? 0;
+    const cLane = visualLanes[cIdx] ?? 0;
     const onChain = ancestors.has(p.node_id) && ancestors.has(c.node_id);
     const owner = (c.is_merge && pLane !== cLane) ? p : c;
     const color = getAgent(owner.agent).haloColor;
     const dash = e.edge_type === 'git_inferred' ? 'stroke-dasharray="4 3"' : '';
-    const d = buildEdgePath(pIdx, pLane, cIdx, cLane, laneStep, {
+    const d = buildEdgePath(pIdx, pLane, cIdx, cLane, laneStep, rowCenters, rowHeights, {
       isMerge: Boolean(c.is_merge),
       childLaneBlocked: hasNodeBetween(cLane, pIdx, cIdx),
     });
-    const markup = `<path d="${d}" fill="none" stroke="${color}" stroke-width="${onChain ? 2.3 : 1.5}" ${dash} stroke-linecap="round" opacity="${onChain ? 1 : 0.34}" />`;
+    const markup = `<path d="${d}" fill="none" stroke="${color}" stroke-width="${onChain ? 2.2 : 1.4}" ${dash} stroke-linecap="round" opacity="${onChain ? 1 : 0.34}" />`;
     if (onChain) activeEdges += markup;
     else dimEdges += markup;
   });
 
+  const dotR = laneStep < 12 ? 3.5 : 4.2;
+  const selDotR = laneStep < 12 ? 4.4 : 5.2;
   let dotsSvg = '';
   nodes.forEach((n, idx) => {
-    const cx = 14 + (n.lane || 0) * laneStep;
-    const cy = idx * ROW_H + ROW_H / 2;
+    const cx = GRAPH_PAD_X + (visualLanes[idx] ?? 0) * laneStep;
+    const cy = rowCenters[idx] ?? (idx * DEFAULT_ROW_H + DEFAULT_ROW_H / 2);
     const isSel = n.node_id === state.selectedNodeId;
     const onChain = ancestors.has(n.node_id);
     const ag = getAgent(n.agent);
     if (isSel) {
-      dotsSvg += `<circle cx="${cx}" cy="${cy}" r="9" fill="${ag.haloColor}" opacity="0.24" />`;
+      dotsSvg += `<circle cx="${cx}" cy="${cy}" r="${selDotR + 3.6}" fill="${ag.haloColor}" opacity="0.24" />`;
     }
-    dotsSvg += `<circle cx="${cx}" cy="${cy}" r="${isSel ? 5.2 : 4.2}" fill="${ag.color}" stroke="${ag.stroke}" stroke-width="1.4" opacity="${onChain ? 1 : 0.38}" />`;
+    dotsSvg += `<circle cx="${cx}" cy="${cy}" r="${isSel ? selDotR : dotR}" fill="${ag.color}" stroke="${ag.stroke}" stroke-width="1.4" opacity="${onChain ? 1 : 0.38}" />`;
   });
+
+  svg.setAttribute('width', String(svgW));
+  svg.setAttribute('height', String(svgH));
+  svg.innerHTML = `${dimEdges}${activeEdges}${dotsSvg}`;
+}
+
+function renderTree() {
+  const container = document.getElementById('tree-scroll');
+  if (!state.graph?.nodes?.length) {
+    container.innerHTML = `<div class="empty-state">该项目暂无会话节点</div>`;
+    return;
+  }
+  if (state.viewMode === 'hosts') {
+    renderHostsView(container);
+  } else {
+    renderGraphView(container);
+  }
+}
+
+function renderGraphView(container) {
+  const nodes = state.graph.nodes;
+  const edges = state.graph.edges || [];
+  const hostsById = new Map((state.graph.hosts || []).map((h) => [h.host_id, h]));
+  const idxById = new Map(nodes.map((n, i) => [n.node_id, i]));
+  const byId = new Map(nodes.map((n) => [n.node_id, n]));
+  const ancestors = getAncestorsSet(state.selectedNodeId);
+
+  const visualLanes = computeVisualLanes(nodes, edges);
+  const maxLane = Math.max(0, ...visualLanes);
+  const containerW = container.clientWidth || 360;
+  const maxGraphW = Math.max(48, Math.min(148, Math.floor(containerW * 0.34)));
+  const laneStep = maxLane > 0
+    ? Math.max(8, Math.min(18, Math.floor((maxGraphW - GRAPH_PAD_X - GRAPH_RIGHT_PAD) / maxLane)))
+    : 18;
+  const svgW = Math.max(36, GRAPH_PAD_X + maxLane * laneStep + GRAPH_RIGHT_PAD);
 
   const rowsHtml = nodes.map((n) => {
     const ag = getAgent(n.agent);
@@ -329,35 +415,52 @@ function renderGraphView(container) {
       ? `<span class="dirty-tag">● dirty</span>`
       : (n.end_commit ? `<span class="mono">@${escapeHtml(n.end_commit.slice(0, 7))}</span>` : '');
     return `
-      <button class="${cls}" data-node="${escapeHtml(n.node_id)}" style="height:${ROW_H}px;padding-left:${svgW + 4}px" type="button">
+      <button class="${cls}" data-node="${escapeHtml(n.node_id)}" style="padding-left:${svgW + 4}px" type="button">
         <div class="node-top">
           <div class="node-title-wrap">
             <span class="node-label" style="color:${ag.textColor}">${n.is_merge ? '🔀 ' : ''}${escapeHtml(n.short_label)}</span>
             <span class="node-title">${escapeHtml(n.title)}</span>
           </div>
-          <span class="branch-pill">${escapeHtml(n.branch)}</span>
+          <span class="branch-pill" title="${escapeHtml(n.branch)}">${escapeHtml(n.branch)}</span>
         </div>
         <div class="node-sub">
-          <span style="display:inline-flex;align-items:center;gap:4px">
+          <span class="node-sub-host" title="${escapeHtml(n.host_id)}">
             <span class="dot ${host?.online ? 'dot-online' : 'dot-offline'}"></span>
             ${escapeHtml(n.host_id)}
           </span>
           <span>${ag.icon} ${escapeHtml(ag.label)}</span>
           ${gitRef}
-          <span class="mono" style="margin-left:auto">${formatShortTime(n.ended_at)}</span>
+          <span class="mono node-sub-time">${formatShortTime(n.ended_at)}</span>
         </div>
       </button>
     `;
   }).join('');
 
   container.innerHTML = `
-    <div class="graph-wrap" style="min-height:${svgH}px">
-      <svg width="${svgW}" height="${svgH}" style="position:absolute;left:0;top:0;pointer-events:none">
-        ${dimEdges}${activeEdges}${dotsSvg}
-      </svg>
+    <div class="graph-wrap">
+      <svg class="graph-svg" width="${svgW}" height="${nodes.length * DEFAULT_ROW_H}" style="position:absolute;left:0;top:0;pointer-events:none"></svg>
       <div>${rowsHtml}</div>
     </div>
   `;
+
+  drawGraphSvg(container, nodes, edges, visualLanes, idxById, byId, ancestors, laneStep, svgW);
+
+  if (typeof ResizeObserver !== 'undefined') {
+    if (treeResizeObserver) treeResizeObserver.disconnect();
+    let lastW = containerW;
+    treeResizeObserver = new ResizeObserver(() => {
+      const nextW = container.clientWidth || 0;
+      if (state.viewMode !== 'graph' || nextW <= 0 || nextW === lastW) return;
+      lastW = nextW;
+      if (treeResizeRaf) cancelAnimationFrame(treeResizeRaf);
+      treeResizeRaf = requestAnimationFrame(() => {
+        if (state.viewMode === 'graph' && state.graph?.nodes?.length) {
+          renderGraphView(container);
+        }
+      });
+    });
+    treeResizeObserver.observe(container);
+  }
 
   container.querySelectorAll('[data-node]').forEach((btn) => {
     btn.addEventListener('click', () => loadNodeDetail(btn.dataset.node, true));

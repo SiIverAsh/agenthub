@@ -6,6 +6,14 @@
 
 **简体中文** | [English](README.en.md)
 
+<p>
+  <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+" />
+  <img src="https://img.shields.io/badge/MCP-App%20%26%20Server-6366F1" alt="MCP App & Server" />
+  <img src="https://img.shields.io/badge/License-MIT-22C55E" alt="License: MIT" />
+</p>
+
+<img src="docs/assets/hero-demo.gif" width="840" alt="AgentHub Web UI 演示：演进树、归属树、Dirty Patch 与跨主机全文检索" />
+
 </div>
 
 如果你平时会在 **多台电脑**（比如自己的 MacBook、实验室/公司的 Linux 服务器、台式机）之间切换，而且同时用着 **多个 AI 编程助手**（Antigravity、Claude Code、Codex CLI、DeepSeek 等），你一定遇到过这种抓狂的瞬间：
@@ -249,6 +257,10 @@ uv run aghub plugin doctor
 3. 点选任意节点，高亮它的完整祖先脉络，在右侧详情面板查看**交接摘要、待办列表（Todos）、改动文件、Dirty Patch、脱敏对话原文**；
 4. 直接在线编辑节点标题/状态/摘要，或把两条并行分支合流成一个 **Merge 节点**。
 
+<div align="center">
+  <img src="docs/assets/sidebar-demo.gif" width="840" alt="Agent 对话与 AgentHub 侧边栏插件联动演示" />
+</div>
+
 ### 方式二：直接在 AI 助手里提问（MCP 工具）
 
 装完插件后，你的 AI 助手就已经具备了查询和更新 AgentHub 的能力。你可以直接用自然语言跟它聊，例如：
@@ -275,6 +287,10 @@ uv run aghub plugin doctor
 ### 方式三：命令行（CLI）速查
 
 所有操作都可以通过 `uv run aghub <子命令>`（或在激活虚拟环境后直接 `aghub <子命令>`）完成。
+
+<div align="center">
+  <img src="docs/assets/cli-demo.gif" width="800" alt="AgentHub CLI 命令行演示：status、tree 与 search" />
+</div>
 
 #### 日常查看与检索
 

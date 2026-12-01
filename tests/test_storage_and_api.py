@@ -719,3 +719,418 @@ def test_legacy_db_migration_rebuilds_inferred_edges_by_ended_at(tmp_path: Path)
     assert after_by_sid["a1"].parent_ids == []
     assert after_by_sid["c1"].parent_ids == [after_by_sid["a1"].node_id]
     assert after_by_sid["a2"].parent_ids == [after_by_sid["a1"].node_id]
+
+
+def test_edit_node_preserved_across_subsequent_pushes(tmp_path: Path):
+    from agenthub.models import SessionPushBatchRequest, SessionPushItem, TranscriptTurn, UpdateNodeRequest
+    from agenthub.storage.sqlite_store import SQLiteStore
+
+    store = SQLiteStore(tmp_path / "hub_edit_preserve")
+    base_item = SessionPushItem(
+        project_id="github:example/preserve",
+        project_name="example/preserve",
+        host_id="MacBook",
+        agent="antigravity",
+        source_session_id="sess-preserve-1",
+        branch="main",
+        end_commit="111aaaa",
+        status="running",
+        title="Auto derived raw title",
+        handoff_summary="Auto derived summary",
+        todos=[],
+        files=["a.py"],
+        started_at="2026-11-30T10:00:00Z",
+        ended_at="2026-11-30T10:05:00Z",
+        transcript=[TranscriptTurn(role="user", text="Initial prompt")],
+    )
+    r1 = store.push_sessions(SessionPushBatchRequest(sessions=[base_item]))
+    assert r1.created_count == 1
+    nid = r1.results[0].node_id
+
+    # Curate title, summary, todos, status, branch via update_node
+    edited = store.update_node(
+        nid,
+        UpdateNodeRequest(
+            title="Curated milestone title",
+            handoff_summary="Curated handoff context for Lab-4090.",
+            todos=["Verify GPU memory footprint"],
+            status="paused",
+            branch="feat/curated",
+        ),
+    )
+    assert edited.title == "Curated milestone title"
+
+    # 1. Re-pushing unchanged raw session must skip idempotently without reverting edits
+    r_same = store.push_sessions(SessionPushBatchRequest(sessions=[base_item]))
+    assert r_same.skipped_count == 1
+    det_after_same = store.get_node_detail(nid)
+    assert det_after_same.title == "Curated milestone title"
+    assert det_after_same.status == "paused"
+    assert det_after_same.branch == "feat/curated"
+
+    # 2. Continuing the session (new turn, new commit, dirty patch) updates transcript/patch
+    #    while preserving all user-edited metadata fields
+    grown_item = base_item.model_copy(
+        update={
+            "end_commit": "222bbbb",
+            "ended_at": "2026-11-30T10:20:00Z",
+            "dirty_patch": "diff --git a/a.py b/a.py\n+y = 2\n",
+            "files": ["a.py", "b.py"],
+            "transcript": [
+                TranscriptTurn(role="user", text="Initial prompt"),
+                TranscriptTurn(role="agent", text="Added b.py optimization."),
+            ],
+        }
+    )
+    r_grow = store.push_sessions(SessionPushBatchRequest(sessions=[grown_item]))
+    assert r_grow.updated_count == 1
+
+    det_after_grow = store.get_node_detail(nid)
+    assert det_after_grow.title == "Curated milestone title"
+    assert det_after_grow.handoff_summary == "Curated handoff context for Lab-4090."
+    assert det_after_grow.todos == ["Verify GPU memory footprint"]
+    assert det_after_grow.status == "paused"
+    assert det_after_grow.branch == "feat/curated"
+    assert det_after_grow.turn_count == 2
+    assert det_after_grow.end_commit == "222bbbb"
+    assert det_after_grow.has_dirty_patch is True
+    assert det_after_grow.files == ["a.py", "b.py"]
+    assert any(h.node_id == nid for h in store.search_sessions("Curated milestone"))
+    assert any(h.node_id == nid for h in store.search_sessions("optimization"))
+
+
+def test_delete_node_and_delete_project_cleanup_blobs(tmp_path: Path):
+    token = "aghub_delete_secret_token_123456"
+    data_dir = tmp_path / "hub_delete"
+    app = create_app(data_dir=data_dir, auth_token=token)
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Push 2 nodes in one project (with blobs)
+    r = client.post(
+        "/api/nodes/push",
+        headers=headers,
+        json={
+            "sessions": [
+                {
+                    "project_id": "github:example/cleanup_repo",
+                    "project_name": "example/cleanup_repo",
+                    "host_id": "MacBook",
+                    "agent": "antigravity",
+                    "source_session_id": "del-1",
+                    "branch": "main",
+                    "title": "Node to keep",
+                    "started_at": "2026-11-30T09:00:00Z",
+                    "ended_at": "2026-11-30T09:05:00Z",
+                    "transcript": [{"role": "user", "text": "Keep this unique_keep_token"}],
+                },
+                {
+                    "project_id": "github:example/cleanup_repo",
+                    "project_name": "example/cleanup_repo",
+                    "host_id": "MacBook",
+                    "agent": "codex",
+                    "source_session_id": "del-2",
+                    "branch": "feat/bad",
+                    "title": "Accidental leak node",
+                    "started_at": "2026-11-30T09:10:00Z",
+                    "ended_at": "2026-11-30T09:15:00Z",
+                    "dirty_patch": "diff --git a/x.py b/x.py\n+unique_delete_patch_xyz\n",
+                    "transcript": [{"role": "user", "text": "Delete this unique_delete_token"}],
+                },
+            ]
+        },
+    )
+    assert r.status_code == 200
+    n1_id = r.json()["results"][0]["node_id"]
+    n2_id = r.json()["results"][1]["node_id"]
+
+    blobs_before = list((data_dir / "blobs").rglob("*.zlib"))
+    assert len(blobs_before) >= 3
+
+    # Unauthenticated delete rejected
+    assert client.delete(f"/api/nodes/{n2_id}").status_code == 401
+
+    # Delete node 2 -> removed from graph, FTS, and its unique blobs are cleaned up
+    del_n2 = client.delete(f"/api/nodes/{n2_id}", headers=headers)
+    assert del_n2.status_code == 200
+    assert del_n2.json()["deleted"] is True
+    assert del_n2.json()["blobs_removed"] >= 2
+    assert client.get(f"/api/nodes/{n2_id}", headers=headers).status_code == 404
+    assert client.get("/api/search?q=unique_delete_token", headers=headers).json() == []
+    assert len(client.get("/api/search?q=unique_keep_token", headers=headers).json()) == 1
+
+    # Delete entire project -> removes remaining node, project row, and remaining blobs
+    del_proj = client.delete("/api/projects/github%3Aexample%2Fcleanup_repo", headers=headers)
+    assert del_proj.status_code == 200
+    assert del_proj.json()["deleted"] is True
+    assert del_proj.json()["deleted_nodes"] == 1
+    assert client.get("/api/projects", headers=headers).json() == []
+    assert client.get(f"/api/nodes/{n1_id}", headers=headers).status_code == 404
+    assert client.get("/api/search?q=unique_keep_token", headers=headers).json() == []
+    assert list((data_dir / "blobs").rglob("*.zlib")) == []
+
+
+def test_same_name_dir_projects_auto_merge_on_push(tmp_path: Path):
+    from agenthub.models import SessionPushBatchRequest, SessionPushItem
+    from agenthub.storage.sqlite_store import SQLiteStore
+
+    store = SQLiteStore(tmp_path / "hub_same_name_push")
+    r1 = store.push_sessions(
+        SessionPushBatchRequest(
+            sessions=[
+                SessionPushItem(
+                    project_id="dir:host_a_hash11",
+                    project_name="Sample_Portal",
+                    host_id="MacBook",
+                    local_path="/Users/alice/Sample_Portal",
+                    agent="antigravity",
+                    source_session_id="s-a1",
+                    title="Session on Mac",
+                    started_at="2026-11-30T09:00:00Z",
+                    ended_at="2026-11-30T09:10:00Z",
+                )
+            ]
+        )
+    )
+    assert r1.results[0].project_id == "dir:host_a_hash11"
+
+    # Legacy/different-host client pushes a different dir:* hash with same folder name (case-insensitive)
+    r2 = store.push_sessions(
+        SessionPushBatchRequest(
+            sessions=[
+                SessionPushItem(
+                    project_id="dir:host_b_hash22",
+                    project_name="sample_portal",
+                    host_id="Lab-4090",
+                    local_path="/data/work/sample_portal",
+                    agent="codex",
+                    source_session_id="s-b1",
+                    title="Session on Linux",
+                    started_at="2026-11-30T10:00:00Z",
+                    ended_at="2026-11-30T10:10:00Z",
+                )
+            ]
+        )
+    )
+    assert r2.results[0].project_id == "dir:host_a_hash11"
+
+    projects = store.list_projects()
+    assert len(projects) == 1
+    assert projects[0].project_id == "dir:host_a_hash11"
+    assert projects[0].node_count == 2
+    assert projects[0].host_count == 2
+
+    # Looking up via the old project_id resolves via project_aliases
+    graph = store.get_project_graph("dir:host_b_hash22")
+    assert graph.project.project_id == "dir:host_a_hash11"
+    assert len(graph.nodes) == 2
+
+
+def test_schema_v5_migration_merges_existing_same_name_dir_projects(tmp_path: Path):
+    import sqlite3
+
+    from agenthub.storage.sqlite_store import SQLiteStore
+
+    data_dir = tmp_path / "hub_v4_dups"
+    store = SQLiteStore(data_dir)
+    with sqlite3.connect(store.db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO hosts (host_id, hostname, os, last_seen_at, metadata_json)
+            VALUES ('MacBook', 'MacBook', 'macOS', '2026-11-30T10:00:00Z', '{}'),
+                   ('Lab-4090', 'Lab-4090', 'Linux', '2026-11-30T10:05:00Z', '{}')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO projects (project_id, name, remote_url, root_commit, created_at, updated_at)
+            VALUES ('dir:small_111', 'Project_X', NULL, NULL, '2026-11-30T09:00:00Z', '2026-11-30T09:00:00Z'),
+                   ('dir:big_222', 'project_x', NULL, NULL, '2026-11-30T08:00:00Z', '2026-11-30T10:00:00Z'),
+                   ('anchor:custom', 'project_x', NULL, NULL, '2026-11-30T08:00:00Z', '2026-11-30T10:00:00Z')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO project_hosts (project_id, host_id, local_path, last_seen_at)
+            VALUES ('dir:small_111', 'MacBook', '/Users/a/Project_X', '2026-11-30T09:00:00Z'),
+                   ('dir:big_222', 'Lab-4090', '/data/project_x', '2026-11-30T10:00:00Z')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO session_nodes (
+                node_id, short_label, project_id, host_id, agent, source_session_id,
+                branch, status, is_merge, title, started_at, ended_at, updated_at
+            ) VALUES
+                ('n_s1', 'S1', 'dir:small_111', 'MacBook', 'codex', 'src-1',
+                 'main', 'done', 0, 'Small node', '2026-11-30T09:00:00Z', '2026-11-30T09:05:00Z', '2026-11-30T09:05:00Z'),
+                ('n_b1', 'S1', 'dir:big_222', 'Lab-4090', 'codex', 'src-2',
+                 'main', 'done', 0, 'Big node 1', '2026-11-30T08:00:00Z', '2026-11-30T08:05:00Z', '2026-11-30T08:05:00Z'),
+                ('n_b2', 'S2', 'dir:big_222', 'Lab-4090', 'codex', 'src-3',
+                 'main', 'done', 0, 'Big node 2', '2026-11-30T08:10:00Z', '2026-11-30T08:15:00Z', '2026-11-30T08:15:00Z')
+            """
+        )
+        conn.execute("PRAGMA user_version = 4;")
+        conn.commit()
+
+    # Re-opening triggers schema v5 migration
+    migrated = SQLiteStore(data_dir)
+    projects = {p.project_id: p for p in migrated.list_projects()}
+    # dir:small_111 merged into dir:big_222 (more nodes); anchor:custom untouched
+    assert "dir:small_111" not in projects
+    assert "dir:big_222" in projects
+    assert "anchor:custom" in projects
+    assert projects["dir:big_222"].node_count == 3
+    assert projects["dir:big_222"].host_count == 2
+    assert migrated.get_project_graph("dir:small_111").project.project_id == "dir:big_222"
+
+
+def test_github_project_unification_on_push_and_migration(tmp_path: Path):
+    import sqlite3
+
+    from agenthub.models import SessionPushBatchRequest, SessionPushItem
+    from agenthub.storage.sqlite_store import SQLiteStore
+
+    # Part 1: Push-time unification (dir:* -> github:*, fork/upstream by root_commit, basename match)
+    store = SQLiteStore(tmp_path / "hub_gh_push")
+    # 1a. Push plain dir:* before git remote existed
+    store.push_sessions(
+        SessionPushBatchRequest(
+            sessions=[
+                SessionPushItem(
+                    project_id="dir:legacy_samplehub",
+                    project_name="samplehub",
+                    host_id="MacBook",
+                    local_path="/Users/alice/samplehub",
+                    agent="antigravity",
+                    source_session_id="gh-1",
+                    title="Early work before git remote",
+                    started_at="2026-11-30T08:00:00Z",
+                    ended_at="2026-11-30T08:05:00Z",
+                )
+            ]
+        )
+    )
+    # 1b. Push github:owner/samplehub -> absorbs dir:legacy_samplehub
+    r_gh = store.push_sessions(
+        SessionPushBatchRequest(
+            sessions=[
+                SessionPushItem(
+                    project_id="github:example-org/samplehub",
+                    project_name="example-org/samplehub",
+                    remote_url="https://github.com/example-org/samplehub.git",
+                    root_commit="1111222233334444555566667777888899990000",
+                    host_id="Lab-4090",
+                    local_path="/data/samplehub",
+                    agent="codex",
+                    source_session_id="gh-2",
+                    title="Synced via GitHub",
+                    started_at="2026-11-30T09:00:00Z",
+                    ended_at="2026-11-30T09:05:00Z",
+                )
+            ]
+        )
+    )
+    assert r_gh.results[0].project_id == "github:example-org/samplehub"
+
+    # 1c. Push upstream/fork with same root_commit -> merges into github:example-org/samplehub
+    r_fork = store.push_sessions(
+        SessionPushBatchRequest(
+            sessions=[
+                SessionPushItem(
+                    project_id="github:upstream-org/samplehub",
+                    project_name="upstream-org/samplehub",
+                    remote_url="git@github.com:upstream-org/samplehub.git",
+                    root_commit="1111222233334444555566667777888899990000",
+                    host_id="WinPC",
+                    local_path="D:\\code\\samplehub",
+                    agent="claude_code",
+                    source_session_id="gh-3",
+                    title="Fork session",
+                    started_at="2026-11-30T10:00:00Z",
+                    ended_at="2026-11-30T10:05:00Z",
+                )
+            ]
+        )
+    )
+    assert r_fork.results[0].project_id == "github:example-org/samplehub"
+
+    # 1d. Another plain dir:* with same repo basename -> also lands in github:example-org/samplehub
+    r_dir2 = store.push_sessions(
+        SessionPushBatchRequest(
+            sessions=[
+                SessionPushItem(
+                    project_id="dir:deleted_copy",
+                    project_name="SampleHub",
+                    host_id="OldMac",
+                    local_path="/Users/old/SampleHub",
+                    agent="dsh",
+                    source_session_id="gh-4",
+                    title="Old local copy",
+                    started_at="2026-11-30T11:00:00Z",
+                    ended_at="2026-11-30T11:05:00Z",
+                )
+            ]
+        )
+    )
+    assert r_dir2.results[0].project_id == "github:example-org/samplehub"
+
+    # 1e. Unrelated GitHub repo with same basename but different root_commit stays separate
+    r_other = store.push_sessions(
+        SessionPushBatchRequest(
+            sessions=[
+                SessionPushItem(
+                    project_id="github:someoneelse/samplehub",
+                    project_name="someoneelse/samplehub",
+                    remote_url="github.com/someoneelse/samplehub",
+                    root_commit="ffffffffffffffffffffffffffffffffffffffff",
+                    host_id="MacBook",
+                    local_path="/Users/alice/other_samplehub",
+                    agent="codex",
+                    source_session_id="gh-5",
+                    title="Unrelated repo",
+                    started_at="2026-11-30T12:00:00Z",
+                    ended_at="2026-11-30T12:05:00Z",
+                )
+            ]
+        )
+    )
+    assert r_other.results[0].project_id == "github:someoneelse/samplehub"
+
+    projs = {p.project_id: p for p in store.list_projects()}
+    assert set(projs.keys()) == {"github:example-org/samplehub", "github:someoneelse/samplehub"}
+    assert projs["github:example-org/samplehub"].node_count == 4
+
+    # Part 2: Schema v6 migration unifies legacy split GitHub + dir:* + fork projects
+    mig_dir = tmp_path / "hub_v6_mig"
+    mstore = SQLiteStore(mig_dir)
+    with sqlite3.connect(mstore.db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO hosts (host_id, hostname, os, last_seen_at, metadata_json)
+            VALUES ('Mac', 'Mac', 'macOS', '2026-11-30T10:00:00Z', '{}'),
+                   ('Linux', 'Linux', 'Linux', '2026-11-30T10:00:00Z', '{}')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO projects (project_id, name, remote_url, root_commit, created_at, updated_at)
+            VALUES
+                ('dir:old_sh', 'samplehub', 'github.com/example-org/samplehub', 'aaaa1111', '2026-11-30T08:00:00Z', '2026-11-30T09:00:00Z'),
+                ('github:example-org/samplehub', 'example-org/samplehub', 'github.com/example-org/samplehub', 'aaaa1111', '2026-11-30T08:00:00Z', '2026-11-30T09:05:00Z'),
+                ('github:alice/media-app', 'alice/media-app', 'github.com/alice/media-app', 'bbbb2222', '2026-11-30T08:00:00Z', '2026-11-30T09:00:00Z'),
+                ('github:upstream-dev/media-app', 'upstream-dev/media-app', 'github.com/upstream-dev/media-app', 'bbbb2222', '2026-11-30T08:00:00Z', '2026-11-30T09:10:00Z'),
+                ('dir:shadow_io', 'example.github.io', NULL, NULL, '2026-11-30T08:00:00Z', '2026-11-30T09:00:00Z'),
+                ('github:alice/example.github.io', 'alice/example.github.io', 'github.com/alice/example.github.io', 'cccc3333', '2026-11-30T08:00:00Z', '2026-11-30T09:05:00Z')
+            """
+        )
+        conn.execute("PRAGMA user_version = 5;")
+        conn.commit()
+
+    migrated = SQLiteStore(mig_dir)
+    mpids = {p.project_id for p in migrated.list_projects()}
+    assert "github:example-org/samplehub" in mpids
+    assert "dir:old_sh" not in mpids
+    assert "github:alice/example.github.io" in mpids
+    assert "dir:shadow_io" not in mpids
+    assert len([p for p in mpids if "media-app" in p]) == 1

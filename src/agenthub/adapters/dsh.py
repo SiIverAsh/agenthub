@@ -9,7 +9,12 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from agenthub.adapters.base import BaseAdapter, ScannedSession, derive_title
+from agenthub.adapters.base import (
+    BaseAdapter,
+    ScannedSession,
+    derive_title,
+    infer_effective_cwd,
+)
 from agenthub.models import TranscriptTurn
 
 _DSH_VER_RE = re.compile(r"session\.v(\d+)\.", re.IGNORECASE)
@@ -264,12 +269,13 @@ class DshAdapter(BaseAdapter):
         if not turns:
             return None
 
+        effective_cwd = infer_effective_cwd(cwd, files)
         return ScannedSession(
             agent="deepseek",
             source_session_id=session_id,
             title=title or derive_title(turns, f"dsh-{session_id[:8]}"),
             turns=turns,
-            cwd=cwd,
+            cwd=effective_cwd,
             files=files[:40],
             started_at=started_at,
             ended_at=ended_at,

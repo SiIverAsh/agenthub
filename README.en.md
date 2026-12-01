@@ -6,6 +6,14 @@
 
 [简体中文](README.md) | **English**
 
+<p>
+  <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+" />
+  <img src="https://img.shields.io/badge/MCP-App%20%26%20Server-6366F1" alt="MCP App & Server" />
+  <img src="https://img.shields.io/badge/License-MIT-22C55E" alt="License: MIT" />
+</p>
+
+<img src="docs/assets/hero-demo.gif" width="840" alt="AgentHub Web UI Demo: Evolution Tree, Host Tree, Dirty Patch & Full-Text Search" />
+
 </div>
 
 If you switch between **multiple machines** (like your MacBook, a lab/company Linux server, or a desktop workstation) and use **multiple AI coding assistants** (Antigravity, Claude Code, Codex CLI, DeepSeek, etc.), you have probably run into moments like these:
@@ -244,6 +252,10 @@ Inside the UI you can:
 3. Click any node to highlight its ancestor chain and inspect its **handoff summary, todos, touched files, dirty patch, and redacted transcript**;
 4. Edit node metadata inline or create a **Merge node** combining parallel branches.
 
+<div align="center">
+  <img src="docs/assets/sidebar-demo.gif" width="840" alt="Agent Conversation + AgentHub MCP App Sidebar Demo" />
+</div>
+
 ### Option 2: Ask Your AI Assistant Directly (MCP Tools)
 
 With plugins installed, you can ask your AI assistant in plain language:
@@ -268,6 +280,10 @@ The Stdio MCP Server exposes **9 model-visible tools**:
 | Sync | `sync_session` | Immediately redact and push a specific local session (queues offline if unreachable) |
 
 ### Option 3: CLI Quick Reference
+
+<div align="center">
+  <img src="docs/assets/cli-demo.gif" width="800" alt="AgentHub CLI Demo: status, tree, and search" />
+</div>
 
 #### Inspect & Search
 

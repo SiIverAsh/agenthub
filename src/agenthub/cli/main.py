@@ -42,7 +42,7 @@ from agenthub.models import (
     SessionPushItem,
     UpdateNodeRequest,
 )
-from agenthub.outbox import count_outbox, flush_outbox, get_outbox_dir
+from agenthub.outbox import NonRetryablePushError, count_outbox, flush_outbox, get_outbox_dir
 from agenthub.plugin_ops import (
     collect_plugin_doctor,
     handle_session_start_hook,
@@ -110,6 +110,8 @@ class HubClient:
                 else ""
             )
             raise RuntimeError(f"Cannot connect to AgentHub at {self.cfg.server_url}{hint}: {exc}") from exc
+        if resp.status_code in (400, 404, 409, 422):
+            raise NonRetryablePushError(f"AgentHub API {resp.status_code}: {resp.text}")
         if resp.status_code >= 400:
             raise RuntimeError(f"AgentHub API {resp.status_code}: {resp.text}")
         return resp.json()
@@ -188,6 +190,16 @@ class HubClient:
         if self._store:
             return self._store.merge_projects(req).model_dump()
         return self._request("POST", "/api/projects/merge", content=req.model_dump_json())
+
+    def delete_node(self, node_ref: str) -> dict[str, Any]:
+        if self._store:
+            return self._store.delete_node(node_ref)
+        return self._request("DELETE", f"/api/nodes/{quote(node_ref, safe='')}")
+
+    def delete_project(self, project_ref: str) -> dict[str, Any]:
+        if self._store:
+            return self._store.delete_project(project_ref)
+        return self._request("DELETE", f"/api/projects/{_encode_project_path(project_ref)}")
 
     def seed_demo(self) -> ProjectGraphResponse:
         if self._store:
@@ -670,6 +682,38 @@ def _cmd_merge_projects(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_delete_node(args: argparse.Namespace) -> int:
+    cfg = load_client_config()
+    if args.server:
+        cfg.server_url = args.server.rstrip("/")
+    if args.token:
+        cfg.token = args.token
+    client = HubClient(cfg, local_db=args.local_db)
+    res = client.delete_node(args.node)
+    print(
+        f"Deleted node [{res['short_label']}] ({res['node_id']}) from {res['project_id']} "
+        f"(blobs_removed={res.get('blobs_removed', 0)})"
+    )
+    return 0
+
+
+def _cmd_delete_project(args: argparse.Namespace) -> int:
+    if not args.yes:
+        raise ValueError("Refusing to delete project without --yes confirmation.")
+    cfg = load_client_config()
+    if args.server:
+        cfg.server_url = args.server.rstrip("/")
+    if args.token:
+        cfg.token = args.token
+    client = HubClient(cfg, local_db=args.local_db)
+    res = client.delete_project(args.project)
+    print(
+        f"Deleted project '{res['name']}' ({res['project_id']}): "
+        f"deleted_nodes={res['deleted_nodes']}, blobs_removed={res.get('blobs_removed', 0)}"
+    )
+    return 0
+
+
 def _cmd_heartbeat(args: argparse.Namespace) -> int:
     cfg = load_client_config()
     if args.server:
@@ -775,6 +819,8 @@ def _cmd_push_one(args: argparse.Namespace) -> int:
                 f"Server unreachable; queued redacted session in outbox "
                 f"(pending={res.outbox_remaining})."
             )
+        elif res.status == "rejected":
+            print(f"Push-one rejected by server: {res.error}", file=sys.stderr)
         else:
             print(f"Push-one {res.status}.")
     return 0
@@ -1168,6 +1214,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_mp.add_argument("source", help="Source project_id or name to absorb")
     p_mp.add_argument("--into", required=True, help="Target project_id or name to keep")
     p_mp.set_defaults(func=_cmd_merge_projects)
+
+    # delete-node
+    p_dn = sub.add_parser("delete-node", help="Delete a specific session node and clean up orphan blobs")
+    _add_conn_flags(p_dn)
+    p_dn.add_argument("node", help="Node ID or short label (e.g., S3 or node_...)")
+    p_dn.set_defaults(func=_cmd_delete_node)
+
+    # delete-project
+    p_dp = sub.add_parser("delete-project", help="Delete a project and all its session nodes")
+    _add_conn_flags(p_dp)
+    p_dp.add_argument("project", help="Project ID or name")
+    p_dp.add_argument("--yes", "-y", action="store_true", help="Confirm permanent deletion")
+    p_dp.set_defaults(func=_cmd_delete_project)
 
     # heartbeat
     p_hb = sub.add_parser("heartbeat", help="Mark current host as online on the hub")

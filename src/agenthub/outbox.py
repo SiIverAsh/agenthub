@@ -4,12 +4,28 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
 
 from agenthub.models import SessionPushBatchRequest, SessionPushItem
+
+_NON_RETRYABLE_HTTP_RE = re.compile(
+    r"\b(?:HTTP|AgentHub API)\s+(?:400|404|409|422)\b"
+)
+
+
+class NonRetryablePushError(RuntimeError):
+    """Raised when the server permanently rejects a push payload (HTTP 400/404/409/422)."""
+
+
+def is_non_retryable_error(exc: Exception) -> bool:
+    """Return True if retrying the exact same payload cannot succeed."""
+    if isinstance(exc, (NonRetryablePushError, ValueError)):
+        return True
+    return bool(_NON_RETRYABLE_HTTP_RE.search(str(exc)))
 
 
 def _ensure_private_dir(path: Path) -> Path:
@@ -75,6 +91,24 @@ def count_outbox(outbox_dir: Path) -> int:
     return len(list_outbox_files(outbox_dir))
 
 
+def get_deadletter_dir(outbox_dir: Path) -> Path:
+    return outbox_dir / "deadletter"
+
+
+def _quarantine_outbox_file(outbox_dir: Path, fpath: Path) -> Path:
+    dead_dir = _ensure_private_dir(get_deadletter_dir(outbox_dir))
+    dest = dead_dir / fpath.name
+    try:
+        os.replace(fpath, dest)
+        try:
+            os.chmod(dest, 0o600)
+        except OSError:
+            pass
+    except OSError:
+        fpath.unlink(missing_ok=True)
+    return dest
+
+
 def flush_outbox(
     outbox_dir: Path,
     push_fn: Callable[[SessionPushBatchRequest], Any],
@@ -82,6 +116,9 @@ def flush_outbox(
     infer_git_edges: bool = True,
 ) -> tuple[int, int]:
     """Push queued outbox items in chronological order, deleting each file only after success.
+
+    Non-retryable poison-pill payloads (e.g. HTTP 400/409/422 or validation errors) are
+    isolated per item and quarantined to `outbox/deadletter/` so they never block valid items.
 
     Returns (flushed_count, remaining_count).
     """
@@ -105,11 +142,36 @@ def flush_outbox(
         sessions = [it for _, it in chunk]
         try:
             push_fn(SessionPushBatchRequest(sessions=sessions, infer_git_edges=infer_git_edges))
-        except Exception:
+            for fpath, _ in chunk:
+                fpath.unlink(missing_ok=True)
+                flushed += 1
+            continue
+        except Exception as exc:
+            if not is_non_retryable_error(exc):
+                break
+            if len(chunk) == 1:
+                _quarantine_outbox_file(outbox_dir, chunk[0][0])
+                continue
+
+        # Isolate poison-pill item(s) within a rejected batch
+        transient_failure = False
+        for fpath, single_item in chunk:
+            try:
+                push_fn(
+                    SessionPushBatchRequest(
+                        sessions=[single_item], infer_git_edges=infer_git_edges
+                    )
+                )
+                fpath.unlink(missing_ok=True)
+                flushed += 1
+            except Exception as item_exc:
+                if is_non_retryable_error(item_exc):
+                    _quarantine_outbox_file(outbox_dir, fpath)
+                else:
+                    transient_failure = True
+                    break
+        if transient_failure:
             break
-        for fpath, _ in chunk:
-            fpath.unlink(missing_ok=True)
-            flushed += 1
 
     remaining = count_outbox(outbox_dir)
     return flushed, remaining

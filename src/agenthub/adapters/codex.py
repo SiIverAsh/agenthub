@@ -6,7 +6,12 @@ import json
 import re
 from pathlib import Path
 
-from agenthub.adapters.base import BaseAdapter, ScannedSession, derive_title
+from agenthub.adapters.base import (
+    BaseAdapter,
+    ScannedSession,
+    derive_title,
+    infer_effective_cwd,
+)
 from agenthub.models import TranscriptTurn
 
 _PATCH_FILE_RE = re.compile(r"^\*\*\* (?:Update|Add|Delete) File: (.+)$", re.MULTILINE)
@@ -282,13 +287,15 @@ class CodexAdapter(BaseAdapter):
         if not turns:
             return None
 
+        effective_cwd = infer_effective_cwd(cwd, files)
+        effective_remote = remote_url if effective_cwd == cwd else None
         return ScannedSession(
             agent="codex",
             source_session_id=session_id,
             title=derive_title(turns, f"codex-{session_id[:8]}"),
             turns=turns,
-            cwd=cwd,
-            remote_hint=remote_url,
+            cwd=effective_cwd,
+            remote_hint=effective_remote,
             branch=branch,
             start_commit=start_commit,
             end_commit=end_commit,

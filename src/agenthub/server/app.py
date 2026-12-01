@@ -164,6 +164,16 @@ def create_app(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @app.delete(
+        "/api/projects/{project_id:path}",
+        dependencies=[Depends(verify_auth)],
+    )
+    def delete_project(project_id: str) -> dict[str, object]:
+        try:
+            return store.delete_project(project_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
     @app.post(
         "/api/nodes/push",
         response_model=SessionPushBatchResponse,
@@ -207,6 +217,16 @@ def create_app(
     def update_node(node_id: str, req: UpdateNodeRequest) -> SessionNodeDetail:
         try:
             return store.update_node(node_id, req)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.delete(
+        "/api/nodes/{node_id}",
+        dependencies=[Depends(verify_auth)],
+    )
+    def delete_node(node_id: str) -> dict[str, object]:
+        try:
+            return store.delete_node(node_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

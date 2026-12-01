@@ -142,7 +142,7 @@ def _fetch_live_conversation_meta() -> dict[str, dict[str, str | None]]:
         if not isinstance(cid, str) or not cid:
             continue
         ann = c.get("annotations") if isinstance(c.get("annotations"), dict) else {}
-        title = ann.get("title") or c.get("title")
+        title = ann.get("title") or c.get("title") # type: ignore
         parent_id = c.get("parentConversationId")
         ws_path: str | None = None
         for wk in ("workspaceUris", "workspaces"):

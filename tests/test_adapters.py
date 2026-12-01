@@ -741,3 +741,46 @@ def test_copilot_adapter_parses_session_state_store_db_and_vscode_deltas(tmp_pat
     single = adapter.scan_single("cp-sess-1")
     assert single is not None and single.title == "优化候选人匹配排序"
 
+
+def test_infer_effective_cwd_corrects_cross_project_session(tmp_path: Path):
+    from agenthub.adapters.base import infer_effective_cwd
+
+    home = tmp_path / "home"
+    wrong_cwd = home / "Documents" / "code" / "workspace" / "sample_prd_app"
+    paper_dir = home / "Documents" / "research" / "paper_draft"
+    (paper_dir / "sections").mkdir(parents=True)
+    wrong_cwd.mkdir(parents=True)
+
+    # Case 1: launched in sample_prd_app, touched only global dsh_home / .vscode + paper_draft
+    files_external = [
+        str(home / "Documents" / "dsh_home" / "PROFILE.md"),
+        str(home / "Documents" / "dsh_home" / "MEMORY.md"),
+        str(home / ".vscode" / "extensions" / "latex-workshop" / "recipe.js"),
+        str(paper_dir / "main.tex"),
+        str(paper_dir / "sections" / "00_abstract.tex"),
+        str(paper_dir / "latexmkrc"),
+        str(paper_dir / ".vscode" / "settings.json"),
+    ]
+    assert infer_effective_cwd(str(wrong_cwd), files_external, home_dir=home) == str(paper_dir)
+
+    # Case 2: relative files in cwd -> must keep original cwd
+    files_in_cwd = [
+        str(home / "Documents" / "dsh_home" / "PROFILE.md"),
+        "docs/current_complete.md",
+        "web/package.json",
+    ]
+    assert infer_effective_cwd(str(wrong_cwd), files_in_cwd, home_dir=home) == str(wrong_cwd)
+
+    # Case 3: external file inside a Git repo -> resolves to repo root even with 1 file
+    repo = home / "Documents" / "code" / "my_repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "src" / "pkg").mkdir(parents=True)
+    assert (
+        infer_effective_cwd(str(wrong_cwd), [str(repo / "src" / "pkg" / "mod.py")], home_dir=home)
+        == str(repo)
+    )
+
+    # Case 4: launched from $HOME or dsh_home with 1 external file -> resolves to that project
+    dsh_home = home / "Documents" / "dsh_home"
+    dsh_home.mkdir(parents=True)
+    assert infer_effective_cwd(str(dsh_home), [str(paper_dir / "main.tex")], home_dir=home) == str(paper_dir)

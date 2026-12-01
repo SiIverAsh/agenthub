@@ -28,18 +28,38 @@ class ProjectAnchor:
     head_commit: str | None = None
 
 
+def _canonicalize_git_host(host: str) -> str:
+    h = host.strip().lower()
+    if h in ("github.com", "www.github.com", "ssh.github.com"):
+        return "github.com"
+    if h.startswith(("github.com-", "github.com_")):
+        return "github.com"
+    return h
+
+
+def _is_local_remote_url(raw: str) -> bool:
+    u = raw.strip()
+    if not u:
+        return True
+    if u.startswith(("file://", "/", "./", "../", "~")):
+        return True
+    if re.match(r"^[A-Za-z]:[\\/]", u):
+        return True
+    return False
+
+
 def normalize_remote_url(raw: str | None) -> str | None:
     if not raw:
         return None
     url = raw.strip()
-    if not url:
+    if not url or _is_local_remote_url(url):
         return None
 
     # Standard scheme URLs: https://user:pass@github.com:443/org/repo.git/
-    #                       ssh://git@github.com:22/org/repo.git
+    #                       ssh://git@ssh.github.com:443/org/repo.git
     if "://" in url:
         parsed = urlsplit(url)
-        host = (parsed.hostname or "").lower()
+        host = _canonicalize_git_host(parsed.hostname or "")
         path = parsed.path.strip("/")
         if path.endswith(".git"):
             path = path[:-4].rstrip("/")
@@ -52,9 +72,10 @@ def normalize_remote_url(raw: str | None) -> str | None:
         return None
 
     # SCP-style SSH URL: git@github.com:org/repo.git -> github.com/org/repo
+    #                    git@github.com-work:org/repo.git -> github.com/org/repo
     ssh_match = re.match(r"^(?:[^@]+@)?([^:/]+):(.+)$", url)
     if ssh_match:
-        host = ssh_match.group(1).strip().lower()
+        host = _canonicalize_git_host(ssh_match.group(1))
         path = ssh_match.group(2).strip("/")
         if path.endswith(".git"):
             path = path[:-4].rstrip("/")
@@ -104,9 +125,9 @@ def project_id_from_remote(norm_remote: str) -> tuple[str, str]:
 
 
 def _detect_git_remote(repo_root: Path) -> str | None:
-    """Detect primary Git remote URL (prefer origin, then any github.com remote, then first remote)."""
+    """Detect primary Git remote URL (prefer non-local origin, then any github.com remote, then first remote)."""
     origin = _run_git(repo_root, "config", "--get", "remote.origin.url")
-    if origin:
+    if origin and not _is_local_remote_url(origin):
         return origin
     remotes_raw = _run_git(repo_root, "remote")
     if not remotes_raw:
@@ -117,17 +138,18 @@ def _detect_git_remote(repo_root: Path) -> str | None:
         if not rname:
             continue
         url = _run_git(repo_root, "config", "--get", f"remote.{rname}.url")
-        if not url:
+        if not url or _is_local_remote_url(url):
             continue
         if first_url is None:
             first_url = url
-        if "github.com" in url.lower():
+        norm = normalize_remote_url(url)
+        if norm and norm.startswith("github.com/"):
             return url
     return first_url
 
 
 def _dir_project_id(key: str) -> str:
-    digest = hashlib.sha256(key.lower().encode("utf-8")).hexdigest()[:12]
+    digest = hashlib.sha256(key.strip().lower().encode("utf-8")).hexdigest()[:12]
     return f"dir:{digest}"
 
 
@@ -206,11 +228,11 @@ def resolve_project_anchor(
     """Resolve a canonical cross-host project_id for a local directory.
 
     Priority:
-      1. Explicit `.agenthub-project` anchor file in the target folder itself (supports monorepo subdirs).
+      1. Explicit `.agenthub-project` anchor file in the target folder itself (supports monorepo subdirs or disambiguating same-name folders).
       2. Normalized GitHub / Git remote URL (identical across hosts even with different
          local folder names or shallow clones).
       3. `.agenthub-project` anchor file in Git repo root, or Git root commit hash (for local-only Git repos).
-      4. Full normalized path hash fallback (prevents collisions between unrelated folders with the same basename).
+      4. Case-insensitive folder basename hash fallback (automatically merges same-name non-Git folders across hosts/paths).
     """
     if path is None:
         norm_remote = normalize_remote_url(remote_hint)
@@ -228,10 +250,24 @@ def resolve_project_anchor(
         target = target.parent
     resolved = target.resolve() if target.exists() else target
 
-    if resolved.exists():
+    # If target subdir was deleted/moved, walk up to 4 existing parent levels (without crossing $HOME or /)
+    # so a deleted subfolder inside an active Git repo still resolves to the repo's GitHub identity.
+    probe_dir = resolved if resolved.exists() else None
+    if probe_dir is None:
+        home_dir = Path.home().resolve()
+        cur = resolved.parent
+        for _ in range(4):
+            if cur == cur.parent or cur == home_dir:
+                break
+            if cur.exists() and cur.is_dir():
+                probe_dir = cur.resolve()
+                break
+            cur = cur.parent
+
+    if probe_dir is not None:
         # Check explicit anchor in the target directory itself first
-        local_explicit = _read_anchor_file(resolved)
-        marker_dir = _find_git_marker_dir(resolved)
+        local_explicit = _read_anchor_file(probe_dir)
+        marker_dir = _find_git_marker_dir(probe_dir)
         git_meta = (
             _cached_git_repo_meta(str(marker_dir), _git_state_fingerprint(marker_dir))
             if marker_dir
@@ -244,12 +280,12 @@ def resolve_project_anchor(
             norm_remote = normalize_remote_url(remote_raw)
 
             # Allow explicit subdir .agenthub-project inside a monorepo to override repo root identity
-            if local_explicit and resolved != repo_root:
+            if local_explicit and probe_dir != repo_root:
                 pid, name = local_explicit
                 return ProjectAnchor(
                     project_id=pid,
                     name=name,
-                    local_path=str(resolved),
+                    local_path=str(probe_dir),
                     remote_url=norm_remote,
                     root_commit=root_commit,
                     branch=branch,
@@ -267,7 +303,7 @@ def resolve_project_anchor(
                     name = repo_root.name or fallback_name
                 else:
                     name = repo_root.name or fallback_name
-                    pid = _dir_project_id(str(repo_root))
+                    pid = _dir_project_id(name)
 
             return ProjectAnchor(
                 project_id=pid,
@@ -280,7 +316,7 @@ def resolve_project_anchor(
             )
 
         # 2. Check .agenthub-project anchor file for non-Git folders
-        if local_explicit:
+        if local_explicit and resolved.exists():
             pid, name = local_explicit
             return ProjectAnchor(
                 project_id=pid,
@@ -288,13 +324,13 @@ def resolve_project_anchor(
                 local_path=str(resolved),
             )
 
-    # 3. Fallback: normalized remote_hint or full path hash (avoids basename collisions)
+    # 3. Fallback: normalized remote_hint or folder basename hash (merges same-name folders across hosts)
     norm_remote = normalize_remote_url(remote_hint)
     if norm_remote:
         pid, name = project_id_from_remote(norm_remote)
     else:
         name = resolved.name or fallback_name
-        pid = _dir_project_id(str(resolved))
+        pid = _dir_project_id(name)
     return ProjectAnchor(
         project_id=pid,
         name=name,
