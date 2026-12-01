@@ -25,6 +25,9 @@ dev = [
 [project.scripts]
 aghub = "agenthub.cli.main:main"
 
+[tool.hatch.build]
+artifacts = ["src/agenthub/mcp/static/app.html"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/agenthub"]
 

@@ -1,0 +1,180 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mcp-app-ui:
+    name: Build MCP App UI bundle
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/mcp-app/package-lock.json
+
+      - name: Install UI dependencies
+        working-directory: ui/mcp-app
+        run: npm ci
+
+      - name: Build MCP App bundle
+        working-directory: ui/mcp-app
+        run: npm run build
+
+      - name: Verify built app.html
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("src/agenthub/mcp/static/app.html")
+          assert p.is_file(), f"Missing built bundle: {p}"
+          data = p.read_bytes()
+          assert b"<!DOCTYPE html>" in data, "Bundle missing <!DOCTYPE html>"
+          assert len(data) < 10 * 1024 * 1024, f"Bundle too large: {len(data)} bytes"
+          print(f"Verified MCP App bundle: {p} ({len(data) / 1024:.1f} KiB)")
+          PY
+
+      - name: Upload MCP App bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcp-app-html
+          path: src/agenthub/mcp/static/app.html
+          retention-days: 1
+
+  test:
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    needs: [mcp-app-ui]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: ubuntu-latest
+            python-version: "3.13"
+          - os: ubuntu-latest
+            python-version: "3.14"
+          - os: macos-latest
+            python-version: "3.12"
+          - os: macos-latest
+            python-version: "3.14"
+          - os: windows-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.14"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download MCP App bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: mcp-app-html
+          path: src/agenthub/mcp/static
+
+      - name: Set up uv and Python ${{ matrix.python-version }}
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: uv sync --frozen --extra dev
+
+      - name: Run pytest
+        run: uv run pytest -v
+
+  package:
+    name: Build & smoke-test package
+    needs: [mcp-app-ui]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download MCP App bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: mcp-app-html
+          path: src/agenthub/mcp/static
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Build sdist and wheel
+        run: uv build
+
+      - name: Verify wheel includes static assets
+        run: |
+          python3 - <<'PY'
+          import glob
+          import zipfile
+
+          wheels = glob.glob("dist/*.whl")
+          assert len(wheels) == 1, f"Expected 1 wheel, found: {wheels}"
+          with zipfile.ZipFile(wheels[0]) as zf:
+              names = set(zf.namelist())
+          required = {
+              "agenthub/server/static/index.html",
+              "agenthub/mcp/static/app.html",
+          }
+          missing = required - names
+          assert not missing, f"Missing static assets in wheel: {sorted(missing)}"
+          print(f"Verified static assets in {wheels[0]}")
+          PY
+
+      - name: Smoke-test installed CLI
+        run: |
+          uv venv /tmp/agenthub-smoke
+          uv pip install --python /tmp/agenthub-smoke/bin/python dist/*.whl
+          /tmp/agenthub-smoke/bin/aghub --help
+
+  lint-scripts-and-plugins:
+    name: Lint shell scripts & plugin JSON
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run shellcheck on shell scripts
+        run: |
+          mapfile -t scripts < <(find deploy plugins -type f -name '*.sh' | sort)
+          echo "Checking ${#scripts[@]} shell scripts:"
+          printf '  %s\n' "${scripts[@]}"
+          shellcheck "${scripts[@]}"
+
+      - name: Validate plugin JSON manifests
+        run: |
+          python3 - <<'PY'
+          import glob
+          import json
+          from pathlib import Path
+
+          files = sorted(glob.glob("plugins/**/*.json", recursive=True, include_hidden=True))
+          assert files, "No plugin JSON files found"
+          for path in files:
+              json.loads(Path(path).read_text(encoding="utf-8"))
+              print(f"Valid JSON: {path}")
+          PY

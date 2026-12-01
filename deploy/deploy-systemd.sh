@@ -58,6 +58,7 @@ scp -o BatchMode=yes -o StrictHostKeyChecking=accept-new -P "${SSH_PORT}" \
     "${ARCHIVE_PATH}" "${SSH_TARGET}:${REMOTE_BASE}/agenthub-src.tar.gz"
 
 echo "==> Installing dependencies with uv and enabling systemd unit"
+# shellcheck disable=SC2087
 ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -p "${SSH_PORT}" "${SSH_TARGET}" bash -s <<EOF
 set -euo pipefail
 mkdir -p "${REMOTE_BASE}/app" "${REMOTE_BASE}/data"
