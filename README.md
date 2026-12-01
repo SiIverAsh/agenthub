@@ -114,26 +114,41 @@ uv run aghub scan --agents antigravity,codex,claude-code,dsh,copilot
 
 ```mermaid
 flowchart LR
-    subgraph Laptop["MacBook / 笔记本"]
-        A1["Antigravity / Claude Code / Codex / DSH"]
-        P1["aghub 插件 + 离线队列"]
-        A1 --> P1
+    classDef client fill:#1e293b,stroke:#6366f1,stroke-width:1.5px,color:#e2e8f0
+    classDef redact fill:#0f172a,stroke:#10b981,stroke-width:1.5px,color:#a7f3d0
+    classDef outbox fill:#27272a,stroke:#f59e0b,stroke-dasharray:4 3,color:#fde68a
+    classDef hub fill:#1e1b4b,stroke:#818cf8,stroke-width:2px,color:#e0e7ff
+    classDef ui fill:#0c4a6e,stroke:#38bdf8,stroke-width:1.5px,color:#e0f2fe
+
+    subgraph M1["💻 日常主力机（MacBook / Windows）"]
+        A1["🤖 Antigravity / Copilot / Codex / Claude"]:::client
+        R1["🛡️ Hook & 守护进程\n（本地只读扫描 + 自动脱敏）"]:::redact
+        Q1["📦 离线队列 outbox"]:::outbox
+        A1 --> R1
+        R1 -. "断网暂存" .-> Q1
     end
 
-    subgraph GPU["Linux 工作站 / 服务器"]
-        A2["Claude Code / Codex / DSH"]
-        P2["aghub 插件 + 离线队列"]
-        A2 --> P2
+    subgraph M2["🖥️ 算力服务器（Linux GPU / 工作站）"]
+        A2["🤖 Claude Code / Codex / DeepSeek"]:::client
+        R2["🛡️ Hook & 守护进程\n（本地只读扫描 + 自动脱敏）"]:::redact
+        Q2["📦 离线队列 outbox"]:::outbox
+        A2 --> R2
+        R2 -. "断网暂存" .-> Q2
     end
 
-    subgraph Hub["中心服务器（默认 127.0.0.1:8765）"]
-        S["AgentHub 服务端（FastAPI + SQLite FTS5）"]
-        UI["Web UI / REST API"]
-        S --- UI
+    subgraph Hub["☁️ AgentHub 中心库（默认 127.0.0.1:8765）"]
+        S["⚡ FastAPI 服务端\nSQLite FTS5 全文索引 + zlib 去重"]:::hub
+        V["🌳 演进树 / 归属树 & Dirty Patch"]:::ui
+        MCP["🔌 Web UI & Agent 侧边栏（MCP）"]:::ui
+        S --- V
+        S --- MCP
     end
 
-    P1 -- "脱敏后推送（SSH 隧道 + Token）" --> S
-    P2 -- "脱敏后推送（本地 / SSH 隧道 + Token）" --> S
+    R1 -- "🔐 SSH 隧道 + Token 增量推送" --> S
+    Q1 -. "连网自动补推" .-> S
+    R2 -- "🔐 本地 / SSH 隧道增量推送" --> S
+    Q2 -. "连网自动补推" .-> S
+    MCP -. "🔍 跨机查询历史（原机离线也可查）" .-> A1
 ```
 
 > **只想在单台电脑上用？** 也可以直接在本机运行 `aghub serve`，或者在 CLI/MCP 中加上 `--local-db` 参数直接读写本地 SQLite，连服务端进程都不用常驻。

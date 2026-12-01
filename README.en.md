@@ -112,26 +112,41 @@ A typical multi-host setup is simple: run the AgentHub server on an always-on Li
 
 ```mermaid
 flowchart LR
-    subgraph Laptop["MacBook / Laptop"]
-        A1["Antigravity / Claude Code / Codex / DSH"]
-        P1["aghub Plugin + Offline Outbox"]
-        A1 --> P1
+    classDef client fill:#1e293b,stroke:#6366f1,stroke-width:1.5px,color:#e2e8f0
+    classDef redact fill:#0f172a,stroke:#10b981,stroke-width:1.5px,color:#a7f3d0
+    classDef outbox fill:#27272a,stroke:#f59e0b,stroke-dasharray:4 3,color:#fde68a
+    classDef hub fill:#1e1b4b,stroke:#818cf8,stroke-width:2px,color:#e0e7ff
+    classDef ui fill:#0c4a6e,stroke:#38bdf8,stroke-width:1.5px,color:#e0f2fe
+
+    subgraph M1["💻 Daily Driver (MacBook / Windows)"]
+        A1["🤖 Antigravity / Copilot / Codex / Claude"]:::client
+        R1["🛡️ Hooks & Sync Daemon\n(Read-Only Scan + Secret Redaction)"]:::redact
+        Q1["📦 Offline Outbox"]:::outbox
+        A1 --> R1
+        R1 -. "Queue if offline" .-> Q1
     end
 
-    subgraph GPU["Linux Workstation / Server"]
-        A2["Claude Code / Codex / DSH"]
-        P2["aghub Plugin + Offline Outbox"]
-        A2 --> P2
+    subgraph M2["🖥️ Compute Server (Linux GPU / Workstation)"]
+        A2["🤖 Claude Code / Codex / DeepSeek"]:::client
+        R2["🛡️ Hooks & Sync Daemon\n(Read-Only Scan + Secret Redaction)"]:::redact
+        Q2["📦 Offline Outbox"]:::outbox
+        A2 --> R2
+        R2 -. "Queue if offline" .-> Q2
     end
 
-    subgraph Hub["Central Server (Default 127.0.0.1:8765)"]
-        S["AgentHub Server (FastAPI + SQLite FTS5)"]
-        UI["Web UI / REST API"]
-        S --- UI
+    subgraph Hub["☁️ AgentHub Central Hub (Default 127.0.0.1:8765)"]
+        S["⚡ FastAPI Server\nSQLite FTS5 Search + zlib Blobs"]:::hub
+        V["🌳 Evolution & Host Trees + Dirty Patch"]:::ui
+        MCP["🔌 Web UI & Agent Sidebar (MCP)"]:::ui
+        S --- V
+        S --- MCP
     end
 
-    P1 -- "Redacted Push (SSH Tunnel + Token)" --> S
-    P2 -- "Redacted Push (Local / SSH Tunnel + Token)" --> S
+    R1 -- "🔐 SSH Tunnel + Token Push" --> S
+    Q1 -. "Auto-flush when online" .-> S
+    R2 -- "🔐 Local / SSH Tunnel Push" --> S
+    Q2 -. "Auto-flush when online" .-> S
+    MCP -. "🔍 Query any host (even offline)" .-> A1
 ```
 
 > **Only using one machine?** You can run `aghub serve` locally, or pass `--local-db` to CLI/MCP commands to read and write the local SQLite store directly without a background server.
