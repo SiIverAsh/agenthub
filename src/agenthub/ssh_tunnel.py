@@ -8,6 +8,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -133,13 +134,18 @@ def build_ssh_tunnel_command(
     if not exe:
         raise FileNotFoundError("OpenSSH client (`ssh`) not found in PATH")
 
+    # A .py ssh wrapper cannot be exec'd directly on Windows
+    # (WinError 193: not a valid Win32 application); run it with
+    # the current interpreter instead.
+    exe_cmd = [sys.executable, exe] if exe.lower().endswith(".py") else [exe]
+
     forward_spec = (
         f"{_format_forward_host(local_host)}:{local_port}:"
         f"{_format_forward_host(remote_host)}:{remote_port}"
     )
 
     cmd: list[str] = [
-        exe,
+        *exe_cmd,
         "-N",
         "-T",
         "-o",
