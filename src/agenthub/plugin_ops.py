@@ -15,10 +15,17 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from agenthub.config import ClientConfig, default_host_id, default_os_label, is_path_excluded
+from agenthub.config import (
+    ClientConfig,
+    default_host_id,
+    default_os_label,
+    is_path_excluded,
+    load_client_config,
+)
 from agenthub.git_anchor import resolve_project_anchor
 from agenthub.models import HostHeartbeatRequest
 from agenthub.outbox import count_outbox, get_debounce_dir, get_outbox_dir, should_debounce
+from agenthub.ssh_tunnel import inspect_ssh_tunnel, stop_ssh_tunnel
 
 DEFAULT_ANTIGRAVITY_PLUGIN_DIR = Path.home() / ".gemini" / "config" / "plugins" / "agenthub"
 DEFAULT_STOP_DEBOUNCE_SECONDS = 20.0
@@ -28,6 +35,8 @@ CODEX_TOML_END = "# <<< agenthub-mcp <<<"
 CLAUDE_HOOK_MARKER = "plugins/agenthub/scripts/run-hook.sh"
 LAUNCHD_LABEL = "com.agenthub.sync"
 SCHTASKS_NAME = "AgentHubSync"
+SSH_TUNNEL_LAUNCHD_LABEL = "com.agenthub.ssh-tunnel"
+SSH_TUNNEL_SCHTASKS_NAME = "AgentHubSSHTunnel"
 
 
 def _atomic_write(path: Path, text: str, mode: int | None = None) -> None:
@@ -929,6 +938,220 @@ def uninstall_sync_daemon(
     return changed
 
 
+# ---------- 5b. Persistent Auto-Reconnecting SSH Tunnel Daemon ----------
+
+def _ssh_tunnel_daemon_paths(home: Path) -> dict[str, Path]:
+    data_dir = home / ".local" / "share" / "agenthub"
+    return {
+        "script": data_dir / "run-ssh-tunnel.sh",
+        "win_script": data_dir / "run-ssh-tunnel.cmd",
+        "log": data_dir / "ssh-tunnel.log",
+        "plist": home / "Library" / "LaunchAgents" / f"{SSH_TUNNEL_LAUNCHD_LABEL}.plist",
+        "systemd_service": home / ".config" / "systemd" / "user" / "agenthub-ssh-tunnel.service",
+    }
+
+
+def install_ssh_tunnel_daemon(
+    home_dir: Path | None = None,
+    *,
+    load_service: bool = True,
+) -> dict[str, Any]:
+    """Install persistent auto-reconnecting SSH port-forwarding tunnel service."""
+    repo_root = find_repo_root()
+    home = (home_dir or Path.home()).expanduser()
+    paths = _ssh_tunnel_daemon_paths(home)
+    data_dir = paths["script"].parent
+    _write_runtime_env(data_dir, repo_root)
+
+    script_content = """#!/usr/bin/env bash
+set -u
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:${HOME}/.local/bin:${PATH:-/usr/bin:/bin}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+if [ -f "${SCRIPT_DIR}/.agenthub-runtime" ]; then
+  # shellcheck disable=SC1091
+  source "${SCRIPT_DIR}/.agenthub-runtime"
+fi
+
+if [ -n "${AGENTHUB_BIN:-}" ] && [ -x "${AGENTHUB_BIN}" ]; then
+  exec "${AGENTHUB_BIN}" tunnel run
+fi
+
+if [ -n "${AGENTHUB_PYTHON:-}" ] && [ -x "${AGENTHUB_PYTHON}" ]; then
+  exec "${AGENTHUB_PYTHON}" -m agenthub.cli.main tunnel run
+fi
+
+if command -v aghub >/dev/null 2>&1; then
+  exec aghub tunnel run
+fi
+
+exit 0
+"""
+    _atomic_write(paths["script"], script_content, mode=0o755)
+    sys_name = platform.system()
+    loaded = False
+
+    if sys_name == "Darwin":
+        plist_data = {
+            "Label": SSH_TUNNEL_LAUNCHD_LABEL,
+            "ProgramArguments": ["bash", str(paths["script"])],
+            "RunAtLoad": True,
+            "KeepAlive": {"SuccessfulExit": False},
+            "ThrottleInterval": 5,
+            "StandardOutPath": str(paths["log"]),
+            "StandardErrorPath": str(paths["log"]),
+            "ProcessType": "Background",
+        }
+        paths["plist"].parent.mkdir(parents=True, exist_ok=True)
+        paths["plist"].write_bytes(plistlib.dumps(plist_data))
+        if load_service:
+            uid = os.getuid()
+            subprocess.run(
+                ["launchctl", "bootout", f"gui/{uid}/{SSH_TUNNEL_LAUNCHD_LABEL}"],
+                capture_output=True,
+                check=False,
+            )
+            proc = subprocess.run(
+                ["launchctl", "bootstrap", f"gui/{uid}", str(paths["plist"])],
+                capture_output=True,
+                check=False,
+            )
+            if proc.returncode != 0:
+                proc = subprocess.run(
+                    ["launchctl", "load", "-w", str(paths["plist"])],
+                    capture_output=True,
+                    check=False,
+                )
+            loaded = proc.returncode == 0
+        return {
+            "platform": "darwin",
+            "script": str(paths["script"]),
+            "service_file": str(paths["plist"]),
+            "loaded": loaded,
+        }
+
+    if sys_name == "Windows":
+        py_exe = Path(sys.executable).resolve()
+        pyw_exe = py_exe.parent / "pythonw.exe"
+        runner = pyw_exe if pyw_exe.exists() else py_exe
+        win_content = (
+            "@echo off\r\n"
+            "set PYTHONUTF8=1\r\n"
+            f'"{runner}" -m agenthub.cli.main tunnel up --quiet\r\n'
+        )
+        _atomic_write(paths["win_script"], win_content)
+        if load_service and shutil.which("schtasks"):
+            tr_cmd = f'"{runner}" -m agenthub.cli.main tunnel up --quiet'
+            proc = subprocess.run(
+                [
+                    "schtasks",
+                    "/Create",
+                    "/F",
+                    "/SC",
+                    "ONLOGON",
+                    "/TN",
+                    SSH_TUNNEL_SCHTASKS_NAME,
+                    "/TR",
+                    tr_cmd,
+                ],
+                capture_output=True,
+                check=False,
+            )
+            loaded = proc.returncode == 0
+        return {
+            "platform": "windows",
+            "script": str(paths["win_script"]),
+            "service_file": str(paths["win_script"]),
+            "loaded": loaded,
+        }
+
+    # Linux / Unix systemd --user persistent service
+    service_unit = (
+        "[Unit]\n"
+        "Description=AgentHub persistent SSH local port-forwarding tunnel\n"
+        "After=network-online.target\n\n"
+        "[Service]\n"
+        "Type=simple\n"
+        f"ExecStart=/usr/bin/env bash {paths['script']}\n"
+        "Restart=on-failure\n"
+        "RestartSec=5s\n\n"
+        "[Install]\n"
+        "WantedBy=default.target\n"
+    )
+    _atomic_write(paths["systemd_service"], service_unit)
+    if load_service and shutil.which("systemctl"):
+        subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, check=False)
+        proc = subprocess.run(
+            ["systemctl", "--user", "enable", "--now", "agenthub-ssh-tunnel.service"],
+            capture_output=True,
+            check=False,
+        )
+        loaded = proc.returncode == 0
+    return {
+        "platform": sys_name.lower() or "linux",
+        "script": str(paths["script"]),
+        "service_file": str(paths["systemd_service"]),
+        "loaded": loaded,
+    }
+
+
+def uninstall_ssh_tunnel_daemon(
+    home_dir: Path | None = None,
+    *,
+    unload_service: bool = True,
+) -> bool:
+    home = (home_dir or Path.home()).expanduser()
+    paths = _ssh_tunnel_daemon_paths(home)
+    changed = False
+
+    if paths["plist"].exists():
+        if unload_service and platform.system() == "Darwin":
+            uid = os.getuid()
+            subprocess.run(
+                ["launchctl", "bootout", f"gui/{uid}/{SSH_TUNNEL_LAUNCHD_LABEL}"],
+                capture_output=True,
+                check=False,
+            )
+            subprocess.run(
+                ["launchctl", "unload", str(paths["plist"])],
+                capture_output=True,
+                check=False,
+            )
+        paths["plist"].unlink(missing_ok=True)
+        changed = True
+
+    if paths["systemd_service"].exists():
+        if unload_service and shutil.which("systemctl"):
+            subprocess.run(
+                ["systemctl", "--user", "disable", "--now", "agenthub-ssh-tunnel.service"],
+                capture_output=True,
+                check=False,
+            )
+        paths["systemd_service"].unlink(missing_ok=True)
+        changed = True
+
+    if paths["win_script"].exists():
+        if unload_service and platform.system() == "Windows" and shutil.which("schtasks"):
+            subprocess.run(
+                ["schtasks", "/Delete", "/TN", SSH_TUNNEL_SCHTASKS_NAME, "/F"],
+                capture_output=True,
+                check=False,
+            )
+        paths["win_script"].unlink(missing_ok=True)
+        changed = True
+
+    if paths["script"].exists():
+        paths["script"].unlink(missing_ok=True)
+        changed = True
+
+    if unload_service:
+        if stop_ssh_tunnel(ClientConfig(data_dir=home / ".local" / "share" / "agenthub")):
+            changed = True
+
+    return changed
+
+
 # ---------- 6. Unified All-Agent Install / Uninstall / Doctor ----------
 
 def detect_installed_agents(home_dir: Path | None = None) -> list[str]:
@@ -975,6 +1198,15 @@ def install_all_plugins(
         interval_seconds=interval_seconds,
         load_service=load_service,
     )
+
+    cfg_path = (home / ".config" / "agenthub" / "config.toml") if home_dir is not None else None
+    cfg = load_client_config(cfg_path)
+    if cfg.ssh_target.strip():
+        results["ssh-tunnel"] = install_ssh_tunnel_daemon(
+            home_dir=home,
+            load_service=load_service,
+        )
+
     return {"detected": detected, "installed": results}
 
 
@@ -991,6 +1223,7 @@ def uninstall_all_plugins(
         "dsh": uninstall_dsh_plugin(home_dir=home),
         "copilot": uninstall_copilot_plugin(home_dir=home),
         "sync-daemon": uninstall_sync_daemon(home_dir=home, unload_service=unload_service),
+        "ssh-tunnel": uninstall_ssh_tunnel_daemon(home_dir=home, unload_service=unload_service),
     }
     shared_skill = home / ".agents" / "skills" / "agenthub"
     if shared_skill.exists():
@@ -1061,16 +1294,25 @@ def collect_plugin_doctor(
 
     # Background sync daemon status
     daemon_paths = _sync_daemon_paths(home)
+    ssh_daemon_paths = _ssh_tunnel_daemon_paths(home)
     sys_name = platform.system()
     if sys_name == "Windows":
         daemon_installed = daemon_paths["win_script"].exists()
         daemon_service_file = daemon_paths["win_script"]
+        ssh_daemon_installed = ssh_daemon_paths["win_script"].exists()
+        ssh_daemon_service_file = ssh_daemon_paths["win_script"]
     elif sys_name == "Darwin":
         daemon_installed = daemon_paths["script"].exists() and daemon_paths["plist"].exists()
         daemon_service_file = daemon_paths["plist"]
+        ssh_daemon_installed = ssh_daemon_paths["script"].exists() and ssh_daemon_paths["plist"].exists()
+        ssh_daemon_service_file = ssh_daemon_paths["plist"]
     else:
         daemon_installed = daemon_paths["script"].exists() and daemon_paths["systemd_timer"].exists()
         daemon_service_file = daemon_paths["systemd_timer"]
+        ssh_daemon_installed = (
+            ssh_daemon_paths["script"].exists() and ssh_daemon_paths["systemd_service"].exists()
+        )
+        ssh_daemon_service_file = ssh_daemon_paths["systemd_service"]
 
     health: dict[str, Any] | None = None
     health_error: str | None = None
@@ -1083,6 +1325,10 @@ def collect_plugin_doctor(
         except Exception as exc:
             health_error = str(exc)
 
+    ssh_tunnel_report = inspect_ssh_tunnel(cfg)
+    ssh_tunnel_report["daemon_installed"] = ssh_daemon_installed
+    ssh_tunnel_report["service_file"] = str(ssh_daemon_service_file)
+
     return {
         "config_path": str(cfg.config_path),
         "config_exists": cfg.config_path.exists(),
@@ -1090,6 +1336,7 @@ def collect_plugin_doctor(
         "host_id": cfg.host_id,
         "token_configured": bool(cfg.token),
         "exclude_paths": list(cfg.exclude_paths),
+        "ssh_tunnel": ssh_tunnel_report,
         "outbox_pending": count_outbox(get_outbox_dir(cfg.data_dir)),
         "server_reachable": health is not None,
         "server_health": health,
@@ -1127,6 +1374,12 @@ def collect_plugin_doctor(
             "sync-daemon": {
                 "installed": daemon_installed,
                 "service_file": str(daemon_service_file),
+            },
+            "ssh-tunnel": {
+                "installed": ssh_daemon_installed,
+                "configured": ssh_tunnel_report["configured"],
+                "local_port_open": ssh_tunnel_report["local_port_open"],
+                "service_file": str(ssh_daemon_service_file),
             },
         },
     }

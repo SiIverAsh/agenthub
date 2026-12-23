@@ -29,6 +29,6 @@ Write & sync tools:
 
 ## Troubleshooting
 
-- Run `aghub plugin doctor` to inspect `~/.config/agenthub/config.toml`, server `/api/health`, pending outbox queue, and all installed agent integrations (Antigravity, Claude Code, Codex, DSH, sync-daemon).
-- If the server is behind an SSH tunnel (`127.0.0.1:8765`), ensure the tunnel is open, then run `aghub flush-outbox` to upload any sessions queued offline.
+- Run `aghub plugin doctor` to inspect `~/.config/agenthub/config.toml`, SSH tunnel state, server `/api/health`, pending outbox queue, and all installed agent integrations (Antigravity, Claude Code, Codex, Copilot, DSH, sync-daemon, ssh-tunnel).
+- Configure automatic SSH tunneling once via `aghub init --ssh <user@host>` (and optional `aghub plugin install ssh-tunnel` for persistent reconnect), or manage manually via `aghub tunnel status|up|down`, then run `aghub flush-outbox` to upload any sessions queued offline.
 - To exclude private/temporary directories from automatic hook sync, configure `exclude_paths` via `aghub init --exclude-path <dir>`.

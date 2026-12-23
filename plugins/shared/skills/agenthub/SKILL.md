@@ -26,5 +26,6 @@ AgentHub unifies redacted session histories from **Antigravity**, **Codex CLI**,
 
 ## CLI Diagnostics
 
-- `aghub plugin doctor` — Check config, server health, outbox backlog, and all installed agent integrations (`antigravity`, `claude-code`, `codex`, `dsh`, `sync-daemon`).
+- `aghub plugin doctor` — Check config, SSH tunnel state, server health, outbox backlog, and all installed agent integrations (`antigravity`, `claude-code`, `codex`, `copilot`, `dsh`, `sync-daemon`, `ssh-tunnel`).
+- `aghub init --ssh <user@host>` / `aghub tunnel up` — Configure or start automatic non-interactive SSH port forwarding.
 - `aghub flush-outbox` — Upload any redacted sessions queued while offline.

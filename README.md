@@ -190,27 +190,25 @@ REMOTE_BASE="/data/agenthub" \
 
 </details>
 
-**从自己电脑安全连接到服务端**：
+**从自己电脑安全连接到服务端（支持自动 SSH 隧道）**：
 
-在本地开一条 SSH 端口转发隧道，把远端的 `8765` 映射到本地 `8765`：
+只要本机已配置目标服务器的 SSH 免密登录（SSH Key 或 `~/.ssh/config` Host 别名），**不需要每次手动敲 `ssh -N -L`**：在下一步 `aghub init` 时加上 `--ssh` 参数，AgentHub 会在 CLI、MCP、Hook 和后台同步请求时**按需自动建立非交互式 SSH 隧道**，并支持安装系统级常驻自动重连守护服务。
 
-```bash
-ssh -N -L 8765:127.0.0.1:8765 -p 22 user@your-server.example.com
-```
-
-然后浏览器访问 `http://127.0.0.1:8765`，就能直接打开部署在服务器上的 AgentHub Web 界面了。
-（去服务器看一眼 `/data/agenthub/.env` 里的 `AGENTHUB_TOKEN`，下一步客户端配置会用到。）
+（如果你想临时手动开一条端口转发隧道看一眼浏览器，也可以执行：`ssh -N -L 8765:127.0.0.1:8765 -p 22 user@your-server.example.com`，然后访问 `http://127.0.0.1:8765`；去服务器看一眼 `/data/agenthub/.env` 里的 `AGENTHUB_TOKEN`，下一步客户端配置会用到。）
 
 ### 第 2 步：在每台电脑初始化配置
 
-在每一台需要同步会话的电脑上运行一次 `aghub init`，给这台机器起个好辨认的名字（`--host-id`）：
+在每一台需要同步会话的电脑上运行一次 `aghub init`，给这台机器起个好辨认的名字（`--host-id`），并填入 `--ssh` 目标（`user@host` 或 `~/.ssh/config` 里的别名）：
 
 ```bash
 uv run aghub init \
   --server http://127.0.0.1:8765 \
   --host-id MacBook \
-  --token "<你的 AGENTHUB_TOKEN>"
+  --token "<你的 AGENTHUB_TOKEN>" \
+  --ssh user@your-server.example.com
 ```
+
+> 可选参数：如果服务器 SSH 端口不在 `~/.ssh/config` 中且不是默认 `22`，可加 `--ssh-port 2222`；如果远端 AgentHub 端口不是 `8765`，可加 `--ssh-remote-port 8765`；如需指定私钥可加 `--ssh-identity ~/.ssh/id_ed25519`。你也可以随时用 `uv run aghub tunnel status` / `up` / `down` 查看或手动控制隧道。
 
 如果有一些私密目录**不希望自动同步**，可以顺手排除（可重复传入多个目录）：
 
@@ -248,14 +246,16 @@ uv run aghub push --all --dry-run
 uv run aghub plugin install all
 ```
 
-你也可以按需单独安装或卸载某一个目标（可选：`antigravity`、`claude-code`、`codex`、`copilot`、`dsh`、`sync-daemon`、`all`）：
+你也可以按需单独安装或卸载某一个目标（可选：`antigravity`、`claude-code`、`codex`、`copilot`、`dsh`、`sync-daemon`、`ssh-tunnel`、`all`）：
 
 ```bash
 uv run aghub plugin install antigravity
+uv run aghub plugin install ssh-tunnel
 uv run aghub plugin uninstall codex
 ```
 
 **安装后会自动发生什么？**
+- **按需 + 常驻自动 SSH 隧道（配置了 `--ssh` 时）**：不仅 CLI / MCP / Hook 遇到端口未通会自动后台建连，`install all` 还会自动注册系统级常驻隧道守护服务（macOS `launchd` `KeepAlive` / Linux `systemd --user` `Restart=on-failure`），合盖休眠、切 Wi-Fi 后自动重连。
 - **开新对话时（`SessionStart` 钩子）**：自动向服务端发送在线心跳；如果发现其他电脑对当前项目有更新的进展或未提交补丁，会轻轻提示你的 AI 助手。
 - **结束对话时（`Stop` 钩子）**：在后台非阻塞地把刚刚的对话脱敏并推送上去（带 20 秒防抖，不拖慢界面）；连不上服务器就自动存进离线队列。
 - **后台定时兜底（`sync-daemon`）**：每隔 180 秒（可用 `--interval` 自定义）静默同步一次各助手的增量对话、上报心跳并清空离线队列。
@@ -436,6 +436,12 @@ uv run aghub merge-projects ablation_1127 --into vlm_notes
 | `host_id` | `AGENTHUB_HOST_ID` | 当前主机名 | 该电脑在会话树中的显示名称（如 `MacBook`、`Lab-4090`） |
 | `data_dir` | `AGENTHUB_DATA_DIR` | `~/.local/share/agenthub` | 数据目录（服务端数据库与客户端离线队列所在位置） |
 | `exclude_paths` | `AGENTHUB_EXCLUDE_PATHS` | `[]` | 禁止自动同步的目录前缀（环境变量用逗号分隔） |
+| `ssh.target` | `AGENTHUB_SSH_TARGET` | （空） | 自动 SSH 隧道目标（`user@host` 或 `~/.ssh/config` 别名） |
+| `ssh.port` | `AGENTHUB_SSH_PORT` | （空，遵循 SSH 默认配置） | SSH 端口（留空则使用默认 22 或 `~/.ssh/config` 中的 `Port`） |
+| `ssh.remote_host` | `AGENTHUB_SSH_REMOTE_HOST` | `127.0.0.1` | 远端服务器上 AgentHub 监听的地址 |
+| `ssh.remote_port` | `AGENTHUB_SSH_REMOTE_PORT` | `8765` | 远端服务器上 AgentHub 监听的端口 |
+| `ssh.identity_file` | `AGENTHUB_SSH_IDENTITY_FILE` | （空） | 可选 SSH 私钥路径（`-i`） |
+| `ssh.auto_tunnel` | `AGENTHUB_SSH_AUTO_TUNNEL` | `true` | 请求本地端口未通时是否自动拉起后台 SSH 隧道 |
 
 ---
 
@@ -452,6 +458,7 @@ agenthub/
 │   ├── git_anchor.py   # 跨机项目身份识别与 Dirty Patch 捕获
 │   ├── redactor.py     # 端侧/服务端双重幂等脱敏引擎
 │   ├── outbox.py       # 离线队列与防抖机制
+│   ├── ssh_tunnel.py   # 非交互式按需/常驻 SSH 端口转发隧道管理
 │   └── plugin_ops.py   # 全 Agent 插件安装/卸载/钩子/守护进程/体检
 ├── plugins/            # Antigravity / Claude Code / 共享 Skill 插件清单与脚本
 ├── ui/mcp-app/         # Antigravity 侧边栏 MCP App 前端源码与构建脚本

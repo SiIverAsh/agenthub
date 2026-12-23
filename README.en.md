@@ -188,24 +188,25 @@ The script automatically:
 
 </details>
 
-**Connect securely from your laptop via SSH tunnel**:
+**Connect securely from your laptop via automatic SSH tunnel**:
 
-```bash
-ssh -N -L 8765:127.0.0.1:8765 -p 22 user@your-server.example.com
-```
+As long as passwordless SSH key login (or an `~/.ssh/config` Host alias) is configured, **you don't need to keep a manual `ssh -N -L` terminal open**: pass `--ssh` during `aghub init` in Step 2, and AgentHub will establish a non-interactive SSH tunnel automatically on demand (for CLI, MCP, hooks, and background sync) as well as optionally install a persistent auto-reconnecting service.
 
-Then visit `http://127.0.0.1:8765` in your browser. Check `AGENTHUB_TOKEN` in `/data/agenthub/.env` on the server for the next step.
+*(Check `AGENTHUB_TOKEN` in `/data/agenthub/.env` on the server for the next step; to open the Web UI immediately, run `uv run aghub tunnel up` after `init` and visit `http://127.0.0.1:8765`.)*
 
 ### Step 2: Initialize Each Client Machine
 
-Run `aghub init` once on each machine you want to sync, giving it a recognizable `--host-id`:
+Run `aghub init` once on each machine you want to sync, giving it a recognizable `--host-id` and optional `--ssh` target:
 
 ```bash
 uv run aghub init \
   --server http://127.0.0.1:8765 \
   --host-id MacBook \
-  --token "<your-AGENTHUB_TOKEN>"
+  --token "<your-AGENTHUB_TOKEN>" \
+  --ssh user@your-server.example.com
 ```
+
+> Optional flags: `--ssh-port 2222` (omit to respect `~/.ssh/config` or port 22), `--ssh-remote-port 8765`, `--ssh-identity ~/.ssh/id_ed25519`. Manage or inspect the tunnel anytime via `uv run aghub tunnel status|up|down`.
 
 To exclude private directories from automatic syncing (repeatable):
 
@@ -243,14 +244,16 @@ Once historical sessions are pushed, install the plugins so syncing runs automat
 uv run aghub plugin install all
 ```
 
-You can also install or uninstall individual targets (`antigravity`, `claude-code`, `codex`, `copilot`, `dsh`, `sync-daemon`, `all`):
+You can also install or uninstall individual targets (`antigravity`, `claude-code`, `codex`, `copilot`, `dsh`, `sync-daemon`, `ssh-tunnel`, `all`):
 
 ```bash
 uv run aghub plugin install antigravity
+uv run aghub plugin install ssh-tunnel
 uv run aghub plugin uninstall codex
 ```
 
 **What happens automatically after installation?**
+- **Auto SSH tunnel (when `--ssh` is configured)**: CLI, MCP, and hooks bring up the background SSH tunnel on demand (`BatchMode=yes`), and `install all` registers a persistent auto-reconnecting service (`launchd` `KeepAlive` on macOS / `systemd --user` on Linux) that reconnects automatically after sleep or network changes.
 - **On `SessionStart`**: Sends a host heartbeat and briefly notifies your assistant if another machine has newer sessions or uncommitted dirty patches for the current project.
 - **On `Stop`**: Non-blockingly redacts and pushes the finished session in the background (with a 20s debounce); queues locally if the server is offline.
 - **Background `sync-daemon`**: Periodically (every 180s by default, configurable via `--interval`) syncs incremental updates across all adapters, sends heartbeats, and flushes the offline outbox.
@@ -424,6 +427,12 @@ Client config is stored at `~/.config/agenthub/config.toml` (created by `aghub i
 | `host_id` | `AGENTHUB_HOST_ID` | Machine hostname | Host display name in session trees (e.g., `MacBook`, `Lab-4090`) |
 | `data_dir` | `AGENTHUB_DATA_DIR` | `~/.local/share/agenthub` | Data directory for server storage and client outbox |
 | `exclude_paths` | `AGENTHUB_EXCLUDE_PATHS` | `[]` | Directory prefixes excluded from automatic sync (comma-separated in env) |
+| `ssh.target` | `AGENTHUB_SSH_TARGET` | *(empty)* | SSH target (`user@host` or `~/.ssh/config` Host alias) for automatic tunneling |
+| `ssh.port` | `AGENTHUB_SSH_PORT` | *(unset)* | Optional SSH port (omit to use default 22 or `~/.ssh/config` `Port`) |
+| `ssh.remote_host` | `AGENTHUB_SSH_REMOTE_HOST` | `127.0.0.1` | Remote bind address on the SSH server |
+| `ssh.remote_port` | `AGENTHUB_SSH_REMOTE_PORT` | `8765` | Remote AgentHub port on the SSH server |
+| `ssh.identity_file` | `AGENTHUB_SSH_IDENTITY_FILE` | *(empty)* | Optional SSH private key path (`-i`) |
+| `ssh.auto_tunnel` | `AGENTHUB_SSH_AUTO_TUNNEL` | `true` | Automatically open SSH tunnel on demand when local port is closed |
 
 ---
 
@@ -440,6 +449,7 @@ agenthub/
 │   ├── git_anchor.py   # Cross-host project identity & dirty patch capture
 │   ├── redactor.py     # Idempotent secret redaction engine
 │   ├── outbox.py       # Offline queue & debounce helpers
+│   ├── ssh_tunnel.py   # Non-interactive on-demand & persistent SSH tunnel manager
 │   └── plugin_ops.py   # Multi-agent plugin installers, hooks, daemon & doctor
 ├── plugins/            # Antigravity / Claude Code / shared Skill manifests & scripts
 ├── ui/mcp-app/         # Antigravity sidebar MCP App frontend source & build script

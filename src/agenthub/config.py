@@ -15,6 +15,36 @@ from pathlib import Path
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "agenthub" / "config.toml"
 DEFAULT_DATA_DIR = Path.home() / ".local" / "share" / "agenthub"
 DEFAULT_SERVER_URL = "http://127.0.0.1:8765"
+DEFAULT_SSH_REMOTE_HOST = "127.0.0.1"
+DEFAULT_SSH_REMOTE_PORT = 8765
+
+
+def _parse_bool(val: object, default: bool = True) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    if isinstance(val, str):
+        norm = val.strip().lower()
+        if norm in ("1", "true", "yes", "on"):
+            return True
+        if norm in ("0", "false", "no", "off"):
+            return False
+    return default
+
+
+def _parse_optional_port(val: object) -> int | None:
+    if val is None or isinstance(val, bool):
+        return None
+    raw = str(val).strip()
+    if not raw:
+        return None
+    port = int(raw)
+    if port <= 0:
+        return None
+    if port > 65535:
+        raise ValueError(f"Invalid TCP port: {port}")
+    return port
 
 
 def default_host_id() -> str:
@@ -45,6 +75,12 @@ class ClientConfig:
     data_dir: Path = DEFAULT_DATA_DIR
     config_path: Path = DEFAULT_CONFIG_PATH
     exclude_paths: list[str] = field(default_factory=list)
+    ssh_target: str = ""
+    ssh_port: int | None = None
+    ssh_remote_host: str = DEFAULT_SSH_REMOTE_HOST
+    ssh_remote_port: int = DEFAULT_SSH_REMOTE_PORT
+    ssh_identity_file: str = ""
+    ssh_auto_tunnel: bool = True
 
     def __post_init__(self) -> None:
         if not self.host_id:
@@ -99,6 +135,33 @@ def load_client_config(config_path: Path | None = None) -> ClientConfig:
             raw_excludes = client_sec.get("exclude_paths")
             if isinstance(raw_excludes, list):
                 cfg.exclude_paths = [str(p).strip() for p in raw_excludes if str(p).strip()]
+            if "ssh_target" in client_sec:
+                cfg.ssh_target = str(client_sec["ssh_target"]).strip()
+            if "ssh_port" in client_sec:
+                cfg.ssh_port = _parse_optional_port(client_sec["ssh_port"])
+            if client_sec.get("ssh_remote_host"):
+                cfg.ssh_remote_host = str(client_sec["ssh_remote_host"]).strip()
+            if client_sec.get("ssh_remote_port"):
+                cfg.ssh_remote_port = _parse_optional_port(client_sec["ssh_remote_port"]) or DEFAULT_SSH_REMOTE_PORT
+            if "ssh_identity_file" in client_sec:
+                cfg.ssh_identity_file = str(client_sec["ssh_identity_file"]).strip()
+            if "ssh_auto_tunnel" in client_sec:
+                cfg.ssh_auto_tunnel = _parse_bool(client_sec["ssh_auto_tunnel"], default=True)
+
+        ssh_sec = data.get("ssh")
+        if isinstance(ssh_sec, dict):
+            if "target" in ssh_sec:
+                cfg.ssh_target = str(ssh_sec["target"]).strip()
+            if "port" in ssh_sec:
+                cfg.ssh_port = _parse_optional_port(ssh_sec["port"])
+            if ssh_sec.get("remote_host"):
+                cfg.ssh_remote_host = str(ssh_sec["remote_host"]).strip()
+            if ssh_sec.get("remote_port"):
+                cfg.ssh_remote_port = _parse_optional_port(ssh_sec["remote_port"]) or DEFAULT_SSH_REMOTE_PORT
+            if "identity_file" in ssh_sec:
+                cfg.ssh_identity_file = str(ssh_sec["identity_file"]).strip()
+            if "auto_tunnel" in ssh_sec:
+                cfg.ssh_auto_tunnel = _parse_bool(ssh_sec["auto_tunnel"], default=True)
 
     if env_url := os.environ.get("AGENTHUB_SERVER"):
         cfg.server_url = env_url.rstrip("/")
@@ -110,6 +173,18 @@ def load_client_config(config_path: Path | None = None) -> ClientConfig:
         cfg.data_dir = Path(env_data).expanduser()
     if env_excludes := os.environ.get("AGENTHUB_EXCLUDE_PATHS"):
         cfg.exclude_paths = [p.strip() for p in env_excludes.split(",") if p.strip()]
+    if (env_ssh_target := os.environ.get("AGENTHUB_SSH_TARGET")) is not None:
+        cfg.ssh_target = env_ssh_target.strip()
+    if (env_ssh_port := os.environ.get("AGENTHUB_SSH_PORT")) is not None:
+        cfg.ssh_port = _parse_optional_port(env_ssh_port)
+    if env_ssh_rhost := os.environ.get("AGENTHUB_SSH_REMOTE_HOST"):
+        cfg.ssh_remote_host = env_ssh_rhost.strip()
+    if env_ssh_rport := os.environ.get("AGENTHUB_SSH_REMOTE_PORT"):
+        cfg.ssh_remote_port = _parse_optional_port(env_ssh_rport) or DEFAULT_SSH_REMOTE_PORT
+    if (env_ssh_key := os.environ.get("AGENTHUB_SSH_IDENTITY_FILE")) is not None:
+        cfg.ssh_identity_file = env_ssh_key.strip()
+    if (env_ssh_auto := os.environ.get("AGENTHUB_SSH_AUTO_TUNNEL")) is not None:
+        cfg.ssh_auto_tunnel = _parse_bool(env_ssh_auto, default=True)
 
     return cfg
 
@@ -138,6 +213,30 @@ def save_client_config(cfg: ClientConfig) -> Path:
     if cfg.exclude_paths:
         items_str = ", ".join(f'"{_escape(p)}"' for p in cfg.exclude_paths if p.strip())
         lines.append(f"exclude_paths = [{items_str}]")
+
+    has_ssh_section = bool(
+        cfg.ssh_target
+        or cfg.ssh_port is not None
+        or cfg.ssh_identity_file
+        or cfg.ssh_remote_host != DEFAULT_SSH_REMOTE_HOST
+        or cfg.ssh_remote_port != DEFAULT_SSH_REMOTE_PORT
+        or not cfg.ssh_auto_tunnel
+    )
+    if has_ssh_section:
+        lines.extend(
+            [
+                "",
+                "[ssh]",
+                f'target = "{_escape(cfg.ssh_target.strip())}"',
+            ]
+        )
+        if cfg.ssh_port is not None:
+            lines.append(f"port = {int(cfg.ssh_port)}")
+        lines.append(f'remote_host = "{_escape(cfg.ssh_remote_host.strip() or DEFAULT_SSH_REMOTE_HOST)}"')
+        lines.append(f"remote_port = {int(cfg.ssh_remote_port)}")
+        if cfg.ssh_identity_file.strip():
+            lines.append(f'identity_file = "{_escape(cfg.ssh_identity_file.strip())}"')
+        lines.append(f"auto_tunnel = {'true' if cfg.ssh_auto_tunnel else 'false'}")
     content = "\n".join(lines) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=".config.", suffix=".tmp", dir=str(path.parent))
     tmp_path = Path(tmp_name)

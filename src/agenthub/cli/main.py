@@ -53,6 +53,7 @@ from agenthub.plugin_ops import (
     install_codex_plugin,
     install_copilot_plugin,
     install_dsh_plugin,
+    install_ssh_tunnel_daemon,
     install_sync_daemon,
     uninstall_all_plugins,
     uninstall_antigravity_plugin,
@@ -60,10 +61,18 @@ from agenthub.plugin_ops import (
     uninstall_codex_plugin,
     uninstall_copilot_plugin,
     uninstall_dsh_plugin,
+    uninstall_ssh_tunnel_daemon,
     uninstall_sync_daemon,
 )
 from agenthub.redactor import redact_session_item
 from agenthub.server.app import create_app
+from agenthub.ssh_tunnel import (
+    ensure_ssh_tunnel,
+    inspect_ssh_tunnel,
+    run_ssh_tunnel_foreground,
+    should_auto_tunnel,
+    stop_ssh_tunnel,
+)
 from agenthub.storage.sqlite_store import SQLiteStore
 from agenthub.sync_one import sync_single_session
 
@@ -100,16 +109,40 @@ class HubClient:
     def _request(self, method: str, path: str, **kwargs: Any) -> Any:
         url = f"{self.cfg.server_url.rstrip('/')}{path}"
         trust_env = not _is_loopback_url(url)
+        tunnel_err: str | None = None
         try:
             with httpx.Client(timeout=self.timeout, trust_env=trust_env) as client:
                 resp = client.request(method, url, headers=self._headers(), **kwargs)
         except httpx.ConnectError as exc:
-            hint = (
-                " (check that your SSH tunnel or local `aghub serve` is running)"
-                if not trust_env
-                else ""
-            )
-            raise RuntimeError(f"Cannot connect to AgentHub at {self.cfg.server_url}{hint}: {exc}") from exc
+            if should_auto_tunnel(self.cfg):
+                tun = ensure_ssh_tunnel(
+                    self.cfg, connect_timeout=min(max(float(self.timeout), 0.5), 5.0)
+                )
+                if tun.ok:
+                    try:
+                        with httpx.Client(timeout=self.timeout, trust_env=trust_env) as client:
+                            resp = client.request(method, url, headers=self._headers(), **kwargs)
+                    except httpx.ConnectError as retry_exc:
+                        raise RuntimeError(
+                            f"Cannot connect to AgentHub at {self.cfg.server_url} "
+                            f"(SSH tunnel to {self.cfg.ssh_target} is open on {tun.local_host}:{tun.local_port}, "
+                            f"but remote {tun.remote_host}:{tun.remote_port} refused connection): {retry_exc}"
+                        ) from retry_exc
+                else:
+                    tunnel_err = tun.error
+                    raise RuntimeError(
+                        f"Cannot connect to AgentHub at {self.cfg.server_url} "
+                        f"(auto SSH tunnel to {self.cfg.ssh_target} failed: {tunnel_err}): {exc}"
+                    ) from exc
+            else:
+                hint = (
+                    " (check that your SSH tunnel or local `aghub serve` is running)"
+                    if not trust_env
+                    else ""
+                )
+                raise RuntimeError(
+                    f"Cannot connect to AgentHub at {self.cfg.server_url}{hint}: {exc}"
+                ) from exc
         if resp.status_code in (400, 404, 409, 422):
             raise NonRetryablePushError(f"AgentHub API {resp.status_code}: {resp.text}")
         if resp.status_code >= 400:
@@ -324,12 +357,35 @@ def _cmd_init(args: argparse.Namespace) -> int:
         cfg.data_dir = Path(args.data_dir).expanduser()
     if args.exclude_path is not None:
         cfg.exclude_paths = [p.strip() for p in args.exclude_path if p.strip()]
+    if getattr(args, "no_ssh", False):
+        cfg.ssh_target = ""
+        cfg.ssh_port = None
+        cfg.ssh_identity_file = ""
+    elif args.ssh is not None:
+        cfg.ssh_target = args.ssh.strip()
+    if args.ssh_port is not None:
+        cfg.ssh_port = args.ssh_port if args.ssh_port > 0 else None
+    if args.ssh_remote_host:
+        cfg.ssh_remote_host = args.ssh_remote_host.strip()
+    if args.ssh_remote_port is not None:
+        cfg.ssh_remote_port = args.ssh_remote_port
+    if args.ssh_identity is not None:
+        cfg.ssh_identity_file = args.ssh_identity.strip()
+    if args.auto_tunnel is not None:
+        cfg.ssh_auto_tunnel = bool(args.auto_tunnel)
+
     saved = save_client_config(cfg)
     print(f"Saved config to {saved}")
     print(f"  server_url : {cfg.server_url}")
     print(f"  host_id    : {cfg.host_id}")
     print(f"  data_dir   : {cfg.data_dir}")
     print(f"  token      : {'(set)' if cfg.token else '(empty)'}")
+    if cfg.ssh_target:
+        port_part = f" (port {cfg.ssh_port})" if cfg.ssh_port else ""
+        print(
+            f"  ssh_tunnel : {cfg.ssh_target}{port_part} -> "
+            f"{cfg.ssh_remote_host}:{cfg.ssh_remote_port} (auto={cfg.ssh_auto_tunnel})"
+        )
     if cfg.exclude_paths:
         print(f"  excludes   : {', '.join(cfg.exclude_paths)}")
     return 0
@@ -995,6 +1051,13 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
             )
             print(f"Installed sync-daemon ({res['platform']}): {res['service_file']} (loaded={res['loaded']})")
             return 0
+        if target == "ssh-tunnel":
+            res = install_ssh_tunnel_daemon(
+                home_dir=home_dir,
+                load_service=not args.no_load,
+            )
+            print(f"Installed ssh-tunnel daemon ({res['platform']}): {res['service_file']} (loaded={res['loaded']})")
+            return 0
         raise ValueError(f"Unsupported plugin target: {target}")
 
     if args.plugin_action == "uninstall":
@@ -1017,6 +1080,8 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
             removed = uninstall_copilot_plugin(home_dir=home_dir)
         elif target == "sync-daemon":
             removed = uninstall_sync_daemon(home_dir=home_dir, unload_service=not args.no_load)
+        elif target == "ssh-tunnel":
+            removed = uninstall_ssh_tunnel_daemon(home_dir=home_dir, unload_service=not args.no_load)
         else:
             raise ValueError(f"Unsupported plugin target: {target}")
         print(f"{'Uninstalled' if removed else 'Not installed'}: {target}")
@@ -1037,6 +1102,17 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
             return 0
         print(f"Config        : {report['config_path']} ({'found' if report['config_exists'] else 'missing'})")
         print(f"Server URL    : {report['server_url']} (host_id={report['host_id']}, token={'set' if report['token_configured'] else 'empty'})")
+        tun_rep = report.get("ssh_tunnel") or {}
+        if tun_rep.get("configured"):
+            t_state = "OPEN" if tun_rep.get("local_port_open") else "CLOSED"
+            pid_note = f", pid={tun_rep['tracked_pid']}" if tun_rep.get("tracked_pid") else ""
+            daemon_note = "installed" if tun_rep.get("daemon_installed") else "on-demand"
+            print(
+                f"SSH Tunnel    : {t_state} ({tun_rep['target']} -> {tun_rep['remote_endpoint']}, "
+                f"auto={tun_rep['auto_tunnel']}, mode={daemon_note}{pid_note})"
+            )
+        else:
+            print("SSH Tunnel    : not configured")
         if report["server_reachable"]:
             h = report["server_health"] or {}
             stats = h.get("stats") or {}
@@ -1051,15 +1127,80 @@ def _cmd_plugin(args: argparse.Namespace) -> int:
         ds = integ["dsh"]
         cp = integ.get("copilot", {"installed": False, "mcp_wrapper": False, "skill": False})
         sd = integ["sync-daemon"]
+        st_d = integ.get("ssh-tunnel", {"installed": False, "service_file": ""})
         print(f"Antigravity   : {'installed' if ag['installed'] else 'not installed'} ({ag['dir']})")
         print(f"Claude Code   : {'installed' if cc['installed'] else 'partial/missing'} (mcp={cc['mcp']}, hooks={cc['hooks']}, skill={cc['skill']})")
         print(f"Codex CLI     : {'installed' if cx['installed'] else 'partial/missing'} (mcp={cx['mcp']}, skill={cx['skill']})")
         print(f"DeepSeek DSH  : {'installed' if ds['installed'] else 'partial/missing'} (wrapper={ds['mcp_wrapper']}, shared_skill={ds['shared_skill']})")
         print(f"GH Copilot    : {'installed' if cp['installed'] else 'partial/missing'} (wrapper={cp['mcp_wrapper']}, skill={cp['skill']})")
         print(f"Sync Daemon   : {'installed' if sd['installed'] else 'not installed'} ({sd['service_file']})")
+        if st_d["installed"] or tun_rep.get("configured"):
+            print(f"Tunnel Daemon : {'installed' if st_d['installed'] else 'not installed'} ({st_d['service_file']})")
         return 0
 
     raise ValueError(f"Unknown plugin action: {args.plugin_action}")
+
+
+def _cmd_tunnel(args: argparse.Namespace) -> int:
+    cfg = load_client_config()
+    if getattr(args, "server", None):
+        cfg.server_url = args.server.rstrip("/")
+    if getattr(args, "ssh", None):
+        cfg.ssh_target = args.ssh.strip()
+    if getattr(args, "ssh_port", None) is not None:
+        cfg.ssh_port = args.ssh_port if args.ssh_port > 0 else None
+    if getattr(args, "ssh_remote_port", None) is not None:
+        cfg.ssh_remote_port = args.ssh_remote_port
+
+    action = args.tunnel_action or "status"
+
+    if action == "run":
+        return run_ssh_tunnel_foreground(cfg)
+
+    if action == "down":
+        stopped = stop_ssh_tunnel(cfg)
+        if not getattr(args, "quiet", False):
+            print("Stopped AgentHub SSH tunnel." if stopped else "No tracked AgentHub SSH tunnel is running.")
+        return 0
+
+    if action == "up":
+        if not cfg.ssh_target.strip():
+            raise RuntimeError("SSH tunnel is not configured. Run `aghub init --ssh user@your-server` first.")
+        status = ensure_ssh_tunnel(cfg, connect_timeout=float(args.timeout))
+        if getattr(args, "json", False):
+            print(json.dumps(status.to_dict(), indent=2, ensure_ascii=False))
+            return 0 if status.ok else 1
+        if not status.ok:
+            raise RuntimeError(f"Failed to establish SSH tunnel to {cfg.ssh_target}: {status.error}")
+        if not args.quiet:
+            verb = "Started" if status.started else "Verified active"
+            pid_part = f" (pid={status.pid})" if status.pid else ""
+            print(
+                f"{verb} SSH tunnel: {status.local_host}:{status.local_port} -> "
+                f"{status.target} ({status.remote_host}:{status.remote_port}){pid_part}"
+            )
+        return 0
+
+    if action == "status":
+        info = inspect_ssh_tunnel(cfg)
+        if getattr(args, "json", False):
+            print(json.dumps(info, indent=2, ensure_ascii=False))
+            return 0
+        if not info["configured"]:
+            print("SSH Tunnel : not configured (set with `aghub init --ssh user@your-server`)")
+            return 0
+        state = "OPEN" if info["local_port_open"] else "CLOSED"
+        print(f"SSH Tunnel : {state}")
+        print(f"  target   : {info['target']}" + (f" (port {info['ssh_port']})" if info["ssh_port"] else ""))
+        print(f"  forward  : {info['local_endpoint']} -> {info['remote_endpoint']}")
+        print(f"  auto     : {info['auto_tunnel']}")
+        if info["tracked_pid"]:
+            print(f"  pid      : {info['tracked_pid']}")
+        if info["last_log"]:
+            print(f"  last_log : {info['last_log']}")
+        return 0
+
+    raise ValueError(f"Unknown tunnel action: {action}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1099,6 +1240,23 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=None,
         help="Directory prefix excluded from automatic hook sync (repeat flag for multiple)",
+    )
+    p_init.add_argument(
+        "--ssh",
+        default=None,
+        help="SSH target (e.g., user@your-server or ~/.ssh/config Host alias) for automatic SSH tunnel",
+    )
+    p_init.add_argument("--no-ssh", action="store_true", help="Clear configured SSH tunnel target")
+    p_init.add_argument("--ssh-port", type=int, default=None, help="Optional SSH port (omit to use default / ~/.ssh/config)")
+    p_init.add_argument("--ssh-remote-host", default=None, help="Remote bind host on SSH server (default: 127.0.0.1)")
+    p_init.add_argument("--ssh-remote-port", type=int, default=None, help="Remote AgentHub port on SSH server (default: 8765)")
+    p_init.add_argument("--ssh-identity", default=None, help="Optional SSH private key path (-i)")
+    p_init.add_argument(
+        "--auto-tunnel",
+        dest="auto_tunnel",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable/disable automatic on-demand SSH tunnel connection (default: enabled)",
     )
     p_init.set_defaults(func=_cmd_init)
 
@@ -1300,10 +1458,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_hk.add_argument("--debounce", type=float, default=20.0)
     p_hk.set_defaults(func=_cmd_hook)
 
+    # tunnel
+    p_tun = sub.add_parser("tunnel", help="Manage or inspect the automatic SSH port-forwarding tunnel")
+    p_tun.add_argument(
+        "tunnel_action",
+        choices=["status", "up", "down", "run"],
+        nargs="?",
+        default="status",
+        help="Tunnel action: status (default), up, down, or run (foreground)",
+    )
+    p_tun.add_argument("--server", default=None, help="Override local server URL")
+    p_tun.add_argument("--ssh", default=None, help="Override SSH target")
+    p_tun.add_argument("--ssh-port", type=int, default=None, help="Override SSH port")
+    p_tun.add_argument("--ssh-remote-port", type=int, default=None, help="Override remote AgentHub port")
+    p_tun.add_argument("--timeout", type=float, default=6.0, help="Handshake timeout in seconds (default: 6)")
+    p_tun.add_argument("--quiet", action="store_true", help="Suppress human-readable output")
+    p_tun.add_argument("--json", action="store_true", help="Emit JSON output")
+    p_tun.set_defaults(func=_cmd_tunnel)
+
     # plugin
     p_pl = sub.add_parser("plugin", help="Install, uninstall, or diagnose AgentHub plugins across all agents")
     pl_sub = p_pl.add_subparsers(dest="plugin_action", required=True)
-    plugin_targets = ["all", "antigravity", "claude-code", "codex", "dsh", "copilot", "sync-daemon"]
+    plugin_targets = ["all", "antigravity", "claude-code", "codex", "dsh", "copilot", "sync-daemon", "ssh-tunnel"]
 
     p_pl_in = pl_sub.add_parser("install", help="Install agent plugin integrations (or 'all' for every detected agent)")
     p_pl_in.add_argument("target", choices=plugin_targets, default="all", nargs="?")

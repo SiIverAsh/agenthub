@@ -15,6 +15,7 @@ from agenthub import __version__
 from agenthub.config import ClientConfig, load_client_config
 from agenthub.models import MergeNodeRequest, SessionPushBatchRequest, UpdateNodeRequest
 from agenthub.outbox import NonRetryablePushError
+from agenthub.ssh_tunnel import ensure_ssh_tunnel, should_auto_tunnel
 from agenthub.storage.sqlite_store import SQLiteStore
 from agenthub.sync_one import sync_single_session
 
@@ -267,7 +268,9 @@ class MCPHandler:
         self._store = SQLiteStore(cfg.data_dir) if local_db else None
 
     def _reload_config(self) -> bool:
-        """Hot-reload server_url, token, and host_id from config file."""
+        """Hot-reload server_url, token, host_id, and SSH tunnel settings from config file."""
+        if not self.cfg.config_path or not self.cfg.config_path.exists():
+            return False
         try:
             fresh = load_client_config(self.cfg.config_path)
         except Exception:
@@ -281,6 +284,18 @@ class MCPHandler:
             changed = True
         if fresh.host_id and fresh.host_id != self.cfg.host_id:
             self.cfg.host_id = fresh.host_id
+        for attr in (
+            "ssh_target",
+            "ssh_port",
+            "ssh_remote_host",
+            "ssh_remote_port",
+            "ssh_identity_file",
+            "ssh_auto_tunnel",
+        ):
+            new_val = getattr(fresh, attr)
+            if new_val != getattr(self.cfg, attr):
+                setattr(self.cfg, attr, new_val)
+                changed = True
         return changed
 
     def _api_request(
@@ -290,6 +305,7 @@ class MCPHandler:
         params: dict[str, Any] | None = None,
         content: str | None = None,
     ) -> Any:
+        tunnel_error: str | None = None
         for attempt in range(2):
             url = f"{self.cfg.server_url.rstrip('/')}{path}"
             host = (urlparse(url).hostname or "").lower()
@@ -303,9 +319,17 @@ class MCPHandler:
                 with httpx.Client(timeout=20.0, trust_env=trust_env) as client:
                     resp = client.request(method, url, headers=headers, params=params, content=content)
             except httpx.ConnectError as exc:
-                if attempt == 0 and self._reload_config():
-                    continue
-                raise RuntimeError(f"无法连接 {self.cfg.server_url}: {exc}") from exc
+                if attempt == 0:
+                    reloaded = self._reload_config()
+                    if should_auto_tunnel(self.cfg):
+                        tun = ensure_ssh_tunnel(self.cfg, connect_timeout=5.0)
+                        if tun.ok:
+                            continue
+                        tunnel_error = tun.error
+                    if reloaded:
+                        continue
+                suffix = f"（自动 SSH 隧道失败: {tunnel_error}）" if tunnel_error else ""
+                raise RuntimeError(f"无法连接 {self.cfg.server_url}{suffix}: {exc}") from exc
             if resp.status_code == 401 and attempt == 0 and self._reload_config():
                 continue
             if resp.status_code in (400, 404, 409, 422):
