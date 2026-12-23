@@ -21,8 +21,11 @@ from agenthub.plugin_ops import (
 )
 from agenthub.server.app import create_app
 from agenthub.ssh_tunnel import (
+    _is_pid_alive,
+    _read_tracked_pid,
     build_ssh_tunnel_command,
     ensure_ssh_tunnel,
+    get_tunnel_pid_path,
     inspect_ssh_tunnel,
     parse_local_forward_endpoint,
     should_auto_tunnel,
@@ -187,7 +190,13 @@ def test_on_demand_auto_tunnel_for_hubclient_mcp_and_cli_lifecycle(tmp_path: Pat
     fake_ssh = _write_fake_ssh_process(tmp_path, state_dir)
 
     def _fake_port_open(host: str, port: int, timeout: float = 0.25) -> bool:
-        return (state_dir / f"port_{port}.open").exists()
+        if not (state_dir / f"port_{port}.open").exists():
+            return False
+        # On Windows terminate() is TerminateProcess, so the fake ssh
+        # never runs its flag-file cleanup; a stale flag alone does not
+        # mean the port is still open. Require the tracked pid alive too.
+        pid = _read_tracked_pid(get_tunnel_pid_path(tmp_path / "data"))
+        return pid is not None and _is_pid_alive(pid)
 
     monkeypatch.setattr("agenthub.ssh_tunnel.shutil.which", lambda name: str(fake_ssh) if name == "ssh" else None)
     monkeypatch.setattr("agenthub.ssh_tunnel.is_local_port_open", _fake_port_open)
