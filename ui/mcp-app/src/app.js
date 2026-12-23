@@ -4,7 +4,7 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 
-const DEFAULT_ROW_H = 54;
+const DEFAULT_ROW_H = 52;
 const GRAPH_PAD_X = 12;
 const GRAPH_RIGHT_PAD = 12;
 
@@ -17,6 +17,33 @@ const AGENTS = {
   deepseek:    { label: 'DeepSeek',    icon: '◉', color: '#38bdf8', stroke: '#bae6fd', haloColor: '#0ea5e9', textColor: '#7dd3fc' },
   dsh:         { label: 'DeepSeek',    icon: '◉', color: '#38bdf8', stroke: '#bae6fd', haloColor: '#0ea5e9', textColor: '#7dd3fc' },
 };
+
+const RIPPLE_SELECTOR = '.btn, .project-item, .node-row, .host-pill, .seg-btn, .itab, .crumb-btn, .search-hit';
+
+function installClickRipples() {
+  document.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const target = e.target.closest(RIPPLE_SELECTOR);
+    if (!target || target.disabled) return;
+    const rect = target.getBoundingClientRect();
+    const size = Math.max(rect.width, rect.height) * 1.15;
+    const ripple = document.createElement('span');
+    ripple.className = 'click-ripple';
+    ripple.style.width = `${size}px`;
+    ripple.style.height = `${size}px`;
+    ripple.style.left = `${e.clientX - rect.left}px`;
+    ripple.style.top = `${e.clientY - rect.top}px`;
+    target.appendChild(ripple);
+    ripple.addEventListener('animationend', () => ripple.remove(), { once: true });
+  });
+}
+
+function animateElement(el, cls = 'animating') {
+  if (!el) return;
+  el.classList.remove(cls);
+  void el.offsetWidth;
+  el.classList.add(cls);
+}
 
 function getAgent(name) {
   const key = String(name || '').toLowerCase();
@@ -90,7 +117,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 2400);
 }
 
 function applyHostContext(ctx) {
@@ -155,8 +182,8 @@ function renderProjects() {
   const selEl = document.getElementById('compact-project-select');
 
   if (!state.projects.length) {
-    listEl.innerHTML = `<div class="empty-state">暂无项目</div>`;
-    selEl.innerHTML = `<option value="">暂无项目</option>`;
+    listEl.innerHTML = `<div class="empty-state">—</div>`;
+    selEl.innerHTML = `<option value="">—</option>`;
     return;
   }
 
@@ -164,11 +191,12 @@ function renderProjects() {
     const active = p.project_id === state.selectedProjectId ? 'active' : '';
     return `
       <button class="project-item ${active}" data-pid="${escapeHtml(p.project_id)}" type="button">
-        <div class="project-name">📁 ${escapeHtml(p.name)}</div>
-        <div class="project-meta">
-          <span>${p.host_count} 主机</span>
-          <span>${p.node_count} 节点</span>
-          ${p.dirty_node_count ? `<span style="color:var(--warning)">${p.dirty_node_count} dirty</span>` : ''}
+        <div class="project-top">
+          <div class="project-name">${escapeHtml(p.name)}</div>
+          <div class="project-counts">
+            ${p.dirty_node_count ? `<span style="color:var(--warning)" title="${p.dirty_node_count} dirty">●</span>` : ''}
+            <span>${p.node_count}</span>
+          </div>
         </div>
       </button>
     `;
@@ -189,13 +217,13 @@ function renderRepoBar() {
   document.getElementById('repo-title').textContent = state.graph.project.name;
   const hosts = state.graph.hosts || [];
   document.getElementById('tree-stats').textContent =
-    `${state.graph.nodes.length} nodes · ${state.graph.branches.length} branches · ${hosts.length} hosts`;
+    `${state.graph.nodes.length}N · ${state.graph.branches.length}B · ${hosts.length}H`;
 
   document.getElementById('btn-view-graph').classList.toggle('active', state.viewMode === 'graph');
   document.getElementById('btn-view-hosts').classList.toggle('active', state.viewMode === 'hosts');
 
   const pills = [
-    { host_id: 'all', label: '全部主机', online: null },
+    { host_id: 'all', label: '全部', online: null },
     ...hosts.map((h) => ({ host_id: h.host_id, label: h.host_id, online: h.online })),
   ];
   const el = document.getElementById('host-filters');
@@ -349,13 +377,13 @@ function drawGraphSvg(container, nodes, edges, visualLanes, idxById, byId, ances
       isMerge: Boolean(c.is_merge),
       childLaneBlocked: hasNodeBetween(cLane, pIdx, cIdx),
     });
-    const markup = `<path d="${d}" fill="none" stroke="${color}" stroke-width="${onChain ? 2.2 : 1.4}" ${dash} stroke-linecap="round" opacity="${onChain ? 1 : 0.34}" />`;
+    const markup = `<path d="${d}" fill="none" stroke="${color}" stroke-width="${onChain ? 2.2 : 1.4}" ${dash} stroke-linecap="round" opacity="${onChain ? 1 : 0.32}" />`;
     if (onChain) activeEdges += markup;
     else dimEdges += markup;
   });
 
   const dotR = laneStep < 12 ? 3.5 : 4.2;
-  const selDotR = laneStep < 12 ? 4.4 : 5.2;
+  const selDotR = laneStep < 12 ? 4.6 : 5.4;
   let dotsSvg = '';
   nodes.forEach((n, idx) => {
     const cx = GRAPH_PAD_X + (visualLanes[idx] ?? 0) * laneStep;
@@ -364,9 +392,9 @@ function drawGraphSvg(container, nodes, edges, visualLanes, idxById, byId, ances
     const onChain = ancestors.has(n.node_id);
     const ag = getAgent(n.agent);
     if (isSel) {
-      dotsSvg += `<circle cx="${cx}" cy="${cy}" r="${selDotR + 3.6}" fill="${ag.haloColor}" opacity="0.24" />`;
+      dotsSvg += `<circle class="graph-halo" cx="${cx}" cy="${cy}" r="${selDotR + 4}" fill="${ag.haloColor}" opacity="0.24" />`;
     }
-    dotsSvg += `<circle cx="${cx}" cy="${cy}" r="${isSel ? selDotR : dotR}" fill="${ag.color}" stroke="${ag.stroke}" stroke-width="1.4" opacity="${onChain ? 1 : 0.38}" />`;
+    dotsSvg += `<circle class="graph-dot" cx="${cx}" cy="${cy}" r="${isSel ? selDotR : dotR}" fill="${ag.color}" stroke="${ag.stroke}" stroke-width="1.4" opacity="${onChain ? 1 : 0.36}" />`;
   });
 
   svg.setAttribute('width', String(svgW));
@@ -377,7 +405,7 @@ function drawGraphSvg(container, nodes, edges, visualLanes, idxById, byId, ances
 function renderTree() {
   const container = document.getElementById('tree-scroll');
   if (!state.graph?.nodes?.length) {
-    container.innerHTML = `<div class="empty-state">该项目暂无会话节点</div>`;
+    container.innerHTML = `<div class="empty-state">—</div>`;
     return;
   }
   if (state.viewMode === 'hosts') {
@@ -488,14 +516,14 @@ function renderHostsView(container) {
             </button>
           `;
         }).join('')
-      : `<div class="muted tiny" style="padding:8px">暂无会话节点</div>`;
+      : `<div class="muted tiny" style="padding:8px">—</div>`;
     return `
       <div class="host-group">
         <div class="host-group-head">
           <div style="display:flex;align-items:center;gap:6px;font-weight:600">
             <span class="dot ${h.online ? 'dot-online' : 'dot-offline'}"></span>
             <span>${escapeHtml(h.host_id)}</span>
-            <span class="muted tiny" style="font-weight:400">${h.online ? '在线' : '离线 · ' + formatShortTime(h.last_seen_at)}</span>
+            <span class="muted tiny" style="font-weight:400">${h.online ? '' : formatShortTime(h.last_seen_at)}</span>
           </div>
           <span class="mono muted tiny">${escapeHtml(h.local_path || '')}</span>
         </div>
@@ -519,18 +547,27 @@ function renderDiffHtml(patch) {
   }).join('\n');
 }
 
+function openEditModalFromDetail() {
+  const d = state.nodeDetail;
+  if (!d) return;
+  document.getElementById('edit-title').value = d.title || '';
+  document.getElementById('edit-status').value = d.status || 'done';
+  document.getElementById('edit-branch').value = d.branch || 'main';
+  document.getElementById('edit-summary').value = d.handoff_summary || '';
+  document.getElementById('edit-todos').value = (d.todos || []).join('\n');
+  openModal('edit-modal');
+}
+
 function renderInspector() {
   const headEl = document.getElementById('inspector-head');
-  const actEl = document.getElementById('inspector-actions');
   const tabsEl = document.getElementById('inspector-tabs');
   const bodyEl = document.getElementById('inspector-body');
   const d = state.nodeDetail;
 
   if (!d) {
-    headEl.innerHTML = `<span class="muted">点击左侧节点查看节点详情</span>`;
-    actEl.hidden = true;
+    headEl.innerHTML = `<span class="muted">—</span>`;
     tabsEl.hidden = true;
-    bodyEl.innerHTML = `<div class="empty-state">请选择一个会话节点</div>`;
+    bodyEl.innerHTML = `<div class="empty-state">—</div>`;
     return;
   }
 
@@ -541,18 +578,21 @@ function renderInspector() {
       <span class="status-pill status-${escapeHtml(d.status)}">${escapeHtml(d.status)}</span>
       <span class="branch-pill">${escapeHtml(d.branch)}</span>
       <span class="mono muted tiny" style="margin-left:auto">${formatShortTime(d.ended_at)}</span>
+      <button id="btn-edit-open" class="btn btn-sm btn-icon" type="button" title="编辑节点">✎</button>
     </div>
     <div class="insp-title">${escapeHtml(d.title)}</div>
     <div class="insp-meta">
       <span><span class="dot ${d.host_online ? 'dot-online' : 'dot-offline'}"></span> ${escapeHtml(d.host_id)}</span>
       <span>${ag.icon} ${escapeHtml(ag.label)}</span>
-      ${d.end_commit ? `<span class="mono">code@${escapeHtml(d.end_commit.slice(0, 7))}</span>` : ''}
-      <span>${d.turn_count || 0} 轮</span>
-      ${d.redaction_count ? `<span>🔒 脱敏 ${d.redaction_count}</span>` : ''}
+      ${d.end_commit ? `<span class="mono">@${escapeHtml(d.end_commit.slice(0, 7))}</span>` : ''}
+      <span>${d.turn_count || 0}T</span>
+      ${d.redaction_count ? `<span title="脱敏 ${d.redaction_count}">🔒 ${d.redaction_count}</span>` : ''}
     </div>
   `;
 
-  actEl.hidden = false;
+  const editBtn = document.getElementById('btn-edit-open');
+  if (editBtn) editBtn.addEventListener('click', openEditModalFromDetail);
+
   tabsEl.hidden = false;
   document.getElementById('patch-dot').hidden = !d.has_dirty_patch;
   document.getElementById('turn-badge').textContent = String((d.transcript || []).length);
@@ -567,28 +607,28 @@ function renderInspector() {
           ${idx > 0 ? '<span class="muted">→</span>' : ''}
           <button class="crumb-btn ${a.node_id === d.node_id ? 'current' : ''}" data-crumb="${escapeHtml(a.node_id)}" type="button">${escapeHtml(a.short_label)}</button>
         `).join('')
-      : `<span class="muted tiny">根节点</span>`;
+      : `<span class="muted tiny">—</span>`;
     const todosHtml = d.todos?.length
       ? `<ul class="todo-list">${d.todos.map((t) => `<li>${escapeHtml(t)}</li>`).join('')}</ul>`
-      : `<span class="muted tiny">暂无待办（点击「✎ 编辑节点」补充）</span>`;
+      : `<span class="muted tiny">—</span>`;
     const filesHtml = d.files?.length
       ? d.files.slice(0, 24).map((f) => `<span class="file-chip">${escapeHtml(f)}</span>`).join('')
-      : `<span class="muted tiny">未记录改动文件</span>`;
+      : `<span class="muted tiny">—</span>`;
     bodyEl.innerHTML = `
       <div class="section-card">
-        <div class="section-title">祖先链</div>
+        <div class="section-title">链路</div>
         <div class="ancestry-chain">${chainHtml}</div>
       </div>
       <div class="section-card">
-        <div class="section-title">会话摘要</div>
-        <div class="summary-text">${escapeHtml(d.handoff_summary || '暂无摘要')}</div>
+        <div class="section-title">摘要</div>
+        <div class="summary-text">${escapeHtml(d.handoff_summary || '—')}</div>
       </div>
       <div class="section-card">
-        <div class="section-title">待办事项</div>
+        <div class="section-title">待办</div>
         ${todosHtml}
       </div>
       <div class="section-card">
-        <div class="section-title">关联文件 (${(d.files || []).length})</div>
+        <div class="section-title">文件 (${(d.files || []).length})</div>
         <div>${filesHtml}</div>
       </div>
     `;
@@ -599,22 +639,19 @@ function renderInspector() {
     if (d.dirty_patch) {
       bodyEl.innerHTML = `
         <div class="section-card">
-          <div class="section-title">未提交代码补丁</div>
+          <div class="section-title">Patch</div>
           <div class="diff-box">${renderDiffHtml(d.dirty_patch)}</div>
         </div>
       `;
     } else {
-      bodyEl.innerHTML = `<div class="empty-state">该节点未附带 Dirty Patch</div>`;
+      bodyEl.innerHTML = `<div class="empty-state">无未提交补丁</div>`;
     }
   } else {
     const turns = d.transcript || [];
     if (!turns.length) {
-      bodyEl.innerHTML = `<div class="empty-state">无对话原文</div>`;
+      bodyEl.innerHTML = `<div class="empty-state">无对话</div>`;
     } else {
-      const truncatedNote = d.transcript_truncated
-        ? `<div class="muted tiny" style="margin-bottom:8px">仅展示最近 ${turns.length} 轮脱敏对话</div>`
-        : '';
-      bodyEl.innerHTML = truncatedNote + turns.map((t) => {
+      bodyEl.innerHTML = turns.map((t) => {
         const isUser = t.role === 'user';
         return `
           <div class="turn-card ${isUser ? 'user' : 'agent'}">
@@ -635,7 +672,7 @@ async function selectProject(projectId, preferredNodeRef = null) {
   state.selectedProjectId = projectId;
   state.hostFilter = 'all';
   renderProjects();
-  document.getElementById('tree-scroll').innerHTML = `<div class="empty-state">加载演进树...</div>`;
+  document.getElementById('tree-scroll').innerHTML = `<div class="empty-state">···</div>`;
 
   try {
     const graph = await callServer('get_project_tree', { project_id: projectId });
@@ -664,7 +701,7 @@ async function selectProject(projectId, preferredNodeRef = null) {
     }
   } catch (err) {
     if (seq !== reqSeq.project) return;
-    document.getElementById('tree-scroll').innerHTML = `<div class="empty-state">加载失败：${escapeHtml(err.message)}</div>`;
+    document.getElementById('tree-scroll').innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
   }
 }
 
@@ -673,15 +710,16 @@ async function loadNodeDetail(nodeId, switchMobile = false) {
   state.selectedNodeId = nodeId;
   renderTree();
   if (switchMobile) setMobilePane('detail');
-  document.getElementById('inspector-body').innerHTML = `<div class="empty-state">加载节点详情...</div>`;
+  document.getElementById('inspector-body').innerHTML = `<div class="empty-state">···</div>`;
   try {
     const detail = await callServer('inspect_node', { node_id: nodeId, max_turns: 40 });
     if (seq !== reqSeq.node) return;
     state.nodeDetail = detail;
     renderInspector();
+    animateElement(document.getElementById('inspector-body'));
   } catch (err) {
     if (seq !== reqSeq.node) return;
-    document.getElementById('inspector-body').innerHTML = `<div class="empty-state">加载详情失败：${escapeHtml(err.message)}</div>`;
+    document.getElementById('inspector-body').innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
   }
 }
 
@@ -693,7 +731,7 @@ async function bootstrap(opts = {}) {
   const pill = document.getElementById('health-pill');
   const offlineBanner = document.getElementById('offline-banner');
   if (!opts.silent) {
-    pill.textContent = '同步中...';
+    pill.textContent = '···';
     pill.className = 'health-pill';
   }
 
@@ -707,9 +745,8 @@ async function bootstrap(opts = {}) {
     const projects = Array.isArray(data?.projects) ? data.projects : [];
     state.projects = projects;
     const stats = data?.health?.stats;
-    pill.textContent = stats
-      ? `${stats.projects} 项目 · ${stats.nodes} 节点`
-      : `${projects.length} 项目`;
+    pill.textContent = stats ? `${stats.nodes}` : `${projects.length}`;
+    pill.title = stats ? `${stats.projects} 项目 · ${stats.nodes} 节点` : `${projects.length} 项目`;
     pill.className = 'health-pill ok';
 
     if (state.initialFocus.view === 'hosts' || state.initialFocus.view === 'graph') {
@@ -741,11 +778,10 @@ async function bootstrap(opts = {}) {
     }
   } catch (err) {
     state.offline = true;
-    pill.textContent = '未连接';
+    pill.textContent = '离线';
     pill.className = 'health-pill err';
     offlineBanner.hidden = false;
-    document.getElementById('offline-detail').textContent =
-      `${err.message || '请确认本地 SSH 隧道或 AgentHub 服务已启动。'}`;
+    document.getElementById('offline-detail').textContent = `${err.message || ''}`;
     scheduleOfflineRetry();
   } finally {
     state.bootstrapping = false;
@@ -760,7 +796,12 @@ function closeModal(id) {
 }
 
 function wireEvents() {
-  document.getElementById('btn-refresh').addEventListener('click', () => bootstrap());
+  installClickRipples();
+
+  document.getElementById('btn-refresh').addEventListener('click', (e) => {
+    animateElement(e.currentTarget, 'spinning');
+    bootstrap();
+  });
   document.getElementById('btn-retry').addEventListener('click', () => bootstrap());
 
   document.getElementById('compact-project-select').addEventListener('change', (e) => {
@@ -785,6 +826,7 @@ function wireEvents() {
     btn.addEventListener('click', () => {
       state.inspectorTab = btn.dataset.tab;
       renderInspector();
+      animateElement(document.getElementById('inspector-body'));
     });
   });
 
@@ -811,7 +853,7 @@ function wireEvents() {
         if (seq !== reqSeq.search) return;
         const arr = Array.isArray(hits) ? hits : [];
         if (!arr.length) {
-          searchDrop.innerHTML = `<div class="muted tiny" style="padding:10px;text-align:center">未找到匹配会话</div>`;
+          searchDrop.innerHTML = `<div class="muted tiny" style="padding:10px;text-align:center">无结果</div>`;
         } else {
           searchDrop.innerHTML = arr.map((h) => `
             <button class="search-hit" data-pid="${escapeHtml(h.project_id)}" data-nid="${escapeHtml(h.node_id)}" type="button">
@@ -834,26 +876,14 @@ function wireEvents() {
         searchDrop.hidden = false;
       } catch (err) {
         if (seq !== reqSeq.search) return;
-        searchDrop.innerHTML = `<div class="muted tiny" style="padding:10px">搜索失败：${escapeHtml(err.message)}</div>`;
+        searchDrop.innerHTML = `<div class="muted tiny" style="padding:10px">${escapeHtml(err.message)}</div>`;
         searchDrop.hidden = false;
       }
-    }, 220);
+    }, 200);
   });
 
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.search-wrap')) searchDrop.hidden = true;
-  });
-
-  // Edit Node
-  document.getElementById('btn-edit-open').addEventListener('click', () => {
-    const d = state.nodeDetail;
-    if (!d) return;
-    document.getElementById('edit-title').value = d.title || '';
-    document.getElementById('edit-status').value = d.status || 'done';
-    document.getElementById('edit-branch').value = d.branch || 'main';
-    document.getElementById('edit-summary').value = d.handoff_summary || '';
-    document.getElementById('edit-todos').value = (d.todos || []).join('\n');
-    openModal('edit-modal');
   });
 
   document.getElementById('edit-form').addEventListener('submit', async (e) => {
@@ -879,7 +909,7 @@ function wireEvents() {
       showToast(`已保存 [${updated.short_label}]`);
       await selectProject(state.selectedProjectId, updated.node_id);
     } catch (err) {
-      showToast(`保存失败：${err.message}`);
+      showToast(`${err.message}`);
     } finally {
       saveBtn.disabled = false;
     }
@@ -888,7 +918,7 @@ function wireEvents() {
   // Create Merge Node
   document.getElementById('btn-merge-open').addEventListener('click', () => {
     if (!state.selectedProjectId) {
-      showToast('请先选择一个项目');
+      showToast('请先选择项目');
       return;
     }
     const prefill = state.nodeDetail?.short_label || '';
@@ -917,10 +947,10 @@ function wireEvents() {
         handoff_summary: document.getElementById('merge-summary').value.trim(),
       });
       closeModal('merge-modal');
-      showToast(`已创建合流节点 [${created.short_label}]`);
+      showToast(`已创建 [${created.short_label}]`);
       await selectProject(state.selectedProjectId, created.node_id);
     } catch (err) {
-      showToast(`创建失败：${err.message}`);
+      showToast(`${err.message}`);
     } finally {
       submitBtn.disabled = false;
     }
@@ -975,7 +1005,7 @@ async function init() {
     state.hostConnected = true;
     applyHostContext(app.getHostContext());
   } catch (err) {
-    document.getElementById('health-pill').textContent = 'Host 未连接';
+    document.getElementById('health-pill').textContent = '离线';
     document.getElementById('health-pill').className = 'health-pill err';
     document.getElementById('offline-banner').hidden = false;
     document.getElementById('offline-detail').textContent = String(err?.message || err);
