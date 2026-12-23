@@ -38,11 +38,19 @@ def create_app(
     data_dir: Path | str | None = None,
     auth_token: str | None = None,
     online_window_seconds: int = 300,
+    frame_ancestors: str | None = None,
 ) -> FastAPI:
     resolved_data_dir = Path(
         data_dir or os.environ.get("AGENTHUB_DATA_DIR") or DEFAULT_DATA_DIR
     ).expanduser()
     resolved_token = auth_token if auth_token is not None else os.environ.get("AGENTHUB_TOKEN", "")
+    # An embedding host (such as a desktop sidebar) needs the Web UI to render inside
+    # its iframe, which X-Frame-Options forbids even for same-site origins. Setting this
+    # to the host's origin switches to the CSP frame-ancestors equivalent instead.
+    resolved_frame_ancestors = (
+        frame_ancestors if frame_ancestors is not None
+        else os.environ.get("AGENTHUB_FRAME_ANCESTORS", "")
+    ).strip()
     store = SQLiteStore(resolved_data_dir, online_window_seconds=online_window_seconds)
 
     app = FastAPI(
@@ -57,7 +65,12 @@ def create_app(
     async def add_security_headers(request: Request, call_next) -> Response:  # type: ignore[no-untyped-def]
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
+        if resolved_frame_ancestors:
+            response.headers.setdefault(
+                "Content-Security-Policy", f"frame-ancestors {resolved_frame_ancestors}"
+            )
+        else:
+            response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         return response
 

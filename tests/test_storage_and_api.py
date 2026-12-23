@@ -1134,3 +1134,19 @@ def test_github_project_unification_on_push_and_migration(tmp_path: Path):
     assert "github:alice/example.github.io" in mpids
     assert "dir:shadow_io" not in mpids
     assert len([p for p in mpids if "media-app" in p]) == 1
+
+
+def test_frame_ancestors_allows_embedding_only_when_configured(tmp_path: Path):
+    embedded = create_app(
+        data_dir=tmp_path / "hub_embed",
+        auth_token="",
+        frame_ancestors="http://127.0.0.1:43120",
+    )
+    response = TestClient(embedded).get("/api/health")
+    assert response.headers.get("X-Frame-Options") is None
+    assert response.headers.get("Content-Security-Policy") == (
+        "frame-ancestors http://127.0.0.1:43120"
+    )
+
+    plain = create_app(data_dir=tmp_path / "hub_plain", auth_token="")
+    assert TestClient(plain).get("/api/health").headers.get("X-Frame-Options") == "DENY"
