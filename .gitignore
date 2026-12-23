@@ -15,5 +15,6 @@ build/
 *.db-wal
 .env
 .agenthub-runtime
+snapshot/
 ui/mcp-app/node_modules/
 src/agenthub/mcp/static/app.html

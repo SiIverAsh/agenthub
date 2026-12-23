@@ -43,6 +43,7 @@
   - [方式二：直接在 AI 助手里提问（MCP 工具）](#方式二直接在-ai-助手里提问mcp-工具)
   - [方式三：命令行（CLI）速查](#方式三命令行cli速查)
 - [你可能最关心的问题（原理与 FAQ）](#你可能最关心的问题原理与-faq)
+- [备份到 Google Drive](#备份到-google-drive)
 - [配置项与环境变量](#配置项与环境变量)
 - [项目结构与本地开发](#项目结构与本地开发)
 
@@ -367,8 +368,14 @@ uv run aghub import-file ./deepseek_chat.md \
 uv run aghub flush-outbox --dry-run
 uv run aghub flush-outbox
 
-# 创建完整一致性备份（推荐 .tar.gz，包含 SQLite 索引 + blobs/ 里的对话原文与补丁）
+# 创建本地完整一致性备份（推荐 .tar.gz，包含 SQLite 索引 + blobs/ 里的对话原文与补丁）
 uv run aghub backup ./agenthub-backup.tar.gz
+
+# 立即执行加密备份到 Google Drive、查看状态与恢复指定日期快照
+uv run aghub backup now --dry-run
+uv run aghub backup now
+uv run aghub backup status
+uv run aghub backup restore --date 2026-12-09 --key-file ~/.config/agenthub/backup-private.key
 ```
 
 ---
@@ -424,6 +431,153 @@ uv run aghub merge-projects ablation_1127 --into vlm_notes
 
 ---
 
+## 备份到 Google Drive
+
+AgentHub 支持将服务端完整数据（一致性 SQLite 快照 `agenthub.db` + 对话原文与 Dirty Patch 目录 `blobs/`）经 zstd 流式压缩、非对称加密后自动备份到 Google Drive，并具备 MD5/大小校验、失败指数退避重试、同日覆盖去重、超期自动清理以及一键校验恢复能力。
+
+> **安全警示：加密私钥（`aghub-bk-sec1:...`）只应保存在你本机离线位置（权限 `0600`），切勿上传到 Google Drive、切勿放到服务器上、切勿提交到 Git 仓库。一旦丢失私钥，所有已加密的历史备份将永久无法解密。**
+
+### 1. 准备 Google 服务账号与共享文件夹
+
+1. 在 Google Cloud Console 创建一个项目（或使用已有项目），启用 **Google Drive API**。
+2. 在 **IAM & Admin → Service Accounts** 创建服务账号（如 `agenthub-backup`），无需授予项目级广泛权限。
+3. 为该服务账号创建 JSON 密钥并下载，安全上传到服务器（例如 `/data/agenthub/secrets/gdrive-sa.json`），严格限制权限且不要放入备份目录或 Git 仓库：
+
+   ```bash
+   sudo mkdir -p /data/agenthub/secrets
+   sudo chmod 700 /data/agenthub/secrets
+   sudo chmod 600 /data/agenthub/secrets/gdrive-sa.json
+   ```
+
+4. 在 Google Drive 中新建一个专用文件夹（例如 `AgentHub-Backups`），点击「共享」并**只共享给该服务账号邮箱（`Editor` 权限）**。
+   **切勿开启「知道链接的人均可查看」**。
+   > **Google Workspace 重要提示**：Google Drive 限制 Service Account 在普通「我的云端硬盘（My Drive）」下的个人配额为 0 GB（上传文件会报 `storageQuotaExceeded`）。请将备份目录建在 **共享云端硬盘（Shared Drive）** 中，并把服务账号邮箱加为该共享云端硬盘的 **内容管理员（Content manager）**。
+5. 从浏览器地址栏复制该文件夹 ID（`https://drive.google.com/drive/folders/<FOLDER_ID>` 中的 `<FOLDER_ID>`）。
+
+### 2. 在本机生成加密密钥对
+
+在你的个人电脑（而非服务器）运行 `aghub backup keygen`，把私钥保存在本机离线路径，并记录输出的公钥：
+
+```bash
+uv run aghub backup keygen --out-private ~/.config/agenthub/backup-private.key
+```
+
+命令会以 `0600` 权限写入私钥文件，并打印 `AGENTHUB_BACKUP_PUBLIC_KEY=aghub-bk-pub1:...`。
+只需把这行**公钥**配置到服务器，服务端永远不接触私钥。
+
+### 3. 配置服务端环境变量
+
+在服务器 `/data/agenthub/.env` 中追加以下配置（确保 `.env` 权限为 `0600`）：
+
+```bash
+AGENTHUB_BACKUP_ENABLED=true
+AGENTHUB_BACKUP_SCHEDULE=03:00
+AGENTHUB_BACKUP_DRIVE_FOLDER_ID=<你的 Drive 文件夹 ID>
+AGENTHUB_BACKUP_SA_KEY_PATH=/data/agenthub/secrets/gdrive-sa.json
+AGENTHUB_BACKUP_RETENTION_DAYS=90
+AGENTHUB_BACKUP_ENCRYPT=true
+AGENTHUB_BACKUP_PUBLIC_KEY=aghub-bk-pub1:<你的公钥>
+```
+
+全部备份环境变量说明如下：
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `AGENTHUB_BACKUP_ENABLED` | `false` | 定时备份总开关，显式设为 `true` 后 `systemd timer` 才会执行上传 |
+| `AGENTHUB_BACKUP_SCHEDULE` | `03:00` | 每天触发时间（24 小时制 `HH:MM`，服务器本地时间） |
+| `AGENTHUB_BACKUP_DRIVE_FOLDER_ID` | （必填） | Google Drive 备份根目录 ID（快照将按 `<YYYY-MM>/` 子目录存放） |
+| `AGENTHUB_BACKUP_SA_KEY_PATH` | （二选一必填） | 服务账号 JSON 密钥文件路径（推荐，权限 `0600`） |
+| `AGENTHUB_BACKUP_SA_KEY_JSON` | （二选一必填） | 服务账号 JSON 密钥原文（适合容器密钥注入，日志与 repr 自动脱敏） |
+| `AGENTHUB_BACKUP_RETENTION_DAYS` | `90` | Drive 快照保留天数，每次备份成功后自动清理超期快照 |
+| `AGENTHUB_BACKUP_ENCRYPT` | `true` | 是否启用非对称加密（强烈建议保持 `true`） |
+| `AGENTHUB_BACKUP_PUBLIC_KEY` | （加密开启时必填） | X25519 加密公钥（兼容读取 `AGENTHUB_BACKUP_AGE_PUBLIC_KEY`） |
+| `AGENTHUB_BACKUP_PRIVATE_KEY_PATH` | （恢复用） | 本地恢复时的私钥文件路径（也可通过 `--key-file` 指定） |
+| `AGENTHUB_BACKUP_PRIVATE_KEY` | （恢复用） | 本地恢复时的私钥原文（仅建议临时注入，勿写入服务器 `.env`） |
+| `AGENTHUB_BACKUP_TMP_DIR` | `<系统临时目录>/agenthub-backup` | 快照、压缩与加密中间目录（失败时保留至下次成功后自动清理） |
+| `AGENTHUB_BACKUP_STATE_PATH` | `<AGENTHUB_DATA_DIR>/backup_state.json` | 备份状态与水位线 JSON 路径 |
+| `AGENTHUB_DATA_DIR` | `~/.local/share/agenthub` | 复用现有数据目录配置（如设置了 `AGENTHUB_DB_PATH` 亦可兼容） |
+
+### 4. 启用定时备份与手动验证
+
+使用 [`deploy/deploy-systemd.sh`](deploy/deploy-systemd.sh) 部署时会自动安装并启用 [`deploy/agenthub-backup.service`](deploy/agenthub-backup.service) 与 [`deploy/agenthub-backup.timer`](deploy/agenthub-backup.timer)。
+如需手动生成自定义时间或非 systemd 服务器的 `crontab` 配置，可运行：
+
+```bash
+# 输出 systemd service + timer 模板
+uv run aghub backup schedule --format systemd --schedule 03:00
+
+# 或输出 crontab 定时项
+uv run aghub backup schedule --format cron --schedule 03:00
+```
+
+在服务器上建议按以下步骤先预演再正式触发一次：
+
+```bash
+# 1. 本地预演：验证一致性快照 + integrity_check + zstd 压缩 + 加密（不上传 Drive）
+/data/agenthub/app/.venv/bin/aghub backup now --dry-run --data-dir /data/agenthub/data
+
+# 2. 立即执行一次真实备份（读取 /data/agenthub/.env 中的环境变量）
+set -a && source /data/agenthub/.env && set +a
+/data/agenthub/app/.venv/bin/aghub backup now --data-dir /data/agenthub/data
+
+# 3. 查看备份状态与最近一次文件 ID / MD5 / 校验结果
+/data/agenthub/app/.venv/bin/aghub backup status --data-dir /data/agenthub/data
+
+# 4. 查看 systemd 定时任务状态与 JSON 结构化日志
+systemctl list-timers agenthub-backup.timer
+journalctl -u agenthub-backup.service -n 50 --no-pager
+```
+
+### 5. 从 Google Drive 恢复快照
+
+`aghub backup restore` 会自动查找指定日期最新的快照，下载后先校验 MD5 与文件大小，再解密、解压，并对恢复出的 `agenthub.db` 执行 `PRAGMA integrity_check`。
+为防止破坏线上正在写入的数据库，命令**拒绝直接覆盖当前活跃的数据目录**，默认输出到新的本地目录（`./agenthub-restored-YYYYMMDD`）：
+
+```bash
+uv run aghub backup restore \
+  --date 2026-12-09 \
+  --key-file ~/.config/agenthub/backup-private.key \
+  --out ./agenthub-restored-20261209
+```
+
+核对恢复目录内容无误后，如需替换生产服务器数据目录，**必须先停止 AgentHub 服务再切换**：
+
+```bash
+# 1. 停止服务端，确保无写入连接
+sudo systemctl stop agenthub.service
+
+# 2. 备份现有数据目录以防回滚需要
+sudo mv /data/agenthub/data /data/agenthub/data.before-restore
+
+# 3. 移入已校验通过的恢复目录并修正权限
+sudo mv ./agenthub-restored-20261209 /data/agenthub/data
+sudo chmod 700 /data/agenthub/data
+# 如使用了专用用户（如 agenthub），同步修正属主：
+# sudo chown -R agenthub:agenthub /data/agenthub/data
+
+# 4. 重启服务并确认健康检查通过
+sudo systemctl start agenthub.service
+curl -fsS http://127.0.0.1:8765/api/health
+```
+
+### 6. 设计选型说明与演进思路
+
+1. **为什么选用 `cryptography`（X25519 + 分块 AES-256-GCM）而不是 `age` CLI？**
+   AgentHub 的部署脚本仅依赖 `uv`（不执行系统包安装），且跨 Linux/macOS/Windows 与 Python 3.11–3.14 运行。
+   使用 PyCA `cryptography` 实现 X25519 非对称密钥协商 + HKDF-SHA256 + 64 KiB 分块 AES-256-GCM（逐块绑定文件头、序号与末块标记防截断和重排），既保持与 `age` 同等的「服务器仅放公钥、私钥只留本地」安全性与极低内存峰值，又消除外部二进制安装依赖。
+2. **为什么采用独立 `systemd timer` 而不是 FastAPI 进程内定时任务？**
+   `agenthub.service` 配置了 `MemoryMax=512M` 限制。
+   将备份放在独立的 `Type=oneshot` 进程（搭配 `Nice=10`、`IOSchedulingClass=idle`、`Persistent=true`）可实现彻底的进程与内存隔离，即使网络抖动、压缩突发内存或备份异常退出，也绝不会阻塞或拖垮主链路会话同步与查询。
+3. **为什么将状态文件放在 `<AGENTHUB_DATA_DIR>/backup_state.json`？**
+   服务端在 systemd 下以 `/data/agenthub/data`（权限 `0700`）运行，专用系统用户未必具备 `~/.local/share` 写权限；放在数据目录同级路径可天然跟随 `--data-dir` 与多实例隔离，且快照打包时只纳入 `agenthub.db` 与 `blobs/`，不会把状态文件自身打进快照。
+4. **未来数据量增长后，从全量改增量的切换点与演进方案**
+   在 5 TB Workspace Drive 容量下，先到达瓶颈的是每晚打包上传耗时、服务器临时盘空间与出口带宽。
+   当单份压缩归档超过约 **200–500 MB** 或单次备份耗时超过 **5 分钟** 时，可分两阶段演进：
+   - **阶段一（优先）**：利用现有 `blobs/<xx>/<sha256>.zlib` 内容寻址且写后不可变的特性，每日仅全量快照体积较小的 `agenthub.db` + 引用清单 `manifest.json`，`blobs/` 改为按内容哈希增量同步到共享对象目录，再定期对超出保留期且无引用的孤儿 blob 做 GC。
+   - **阶段二（DB 本体达 GB 级时）**：对 SQLite 引入 WAL 级连续复制（如 Litestream），或改为 GFS 分层保留（日/周/月）。
+
+---
+
 ## 配置项与环境变量
 
 客户端配置文件默认位于 `~/.config/agenthub/config.toml`（通过 `aghub init` 生成），所有字段都可以通过环境变量临时覆盖：
@@ -451,6 +605,7 @@ uv run aghub merge-projects ablation_1127 --into vlm_notes
 agenthub/
 ├── src/agenthub/
 │   ├── adapters/       # 各 AI 助手只读扫描器（Antigravity / Codex / Claude Code / DSH / 通用导入）
+│   ├── backup/         # Google Drive 加密备份、校验、保留策略与恢复模块
 │   ├── cli/            # `aghub` 命令行入口
 │   ├── mcp/            # Stdio MCP Server 与打包好的侧边栏 MCP App HTML
 │   ├── server/         # FastAPI REST API 与内置零依赖 Web UI

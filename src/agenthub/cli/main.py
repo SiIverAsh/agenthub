@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import re
 import sys
@@ -788,7 +789,48 @@ def _cmd_heartbeat(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_backup(args: argparse.Namespace) -> int:
+_BACKUP_SUBCOMMANDS = frozenset({"now", "status", "restore", "keygen", "schedule", "export"})
+
+
+def _ensure_backup_stderr_logger() -> logging.Logger:
+    """Attach a raw JSON-line stderr handler to ``agenthub.backup`` once."""
+    from agenthub.backup.runner import BACKUP_LOGGER_NAME
+
+    logger = logging.getLogger(BACKUP_LOGGER_NAME)
+    logger.setLevel(logging.INFO)
+    if not any(getattr(h, "_aghub_backup_stderr", False) for h in logger.handlers):
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        handler._aghub_backup_stderr = True  # type: ignore[attr-defined]
+        logger.addHandler(handler)
+    return logger
+
+
+def _normalize_backup_argv(argv: list[str]) -> list[str]:
+    """Preserve legacy `aghub backup <dest.tar.gz|.db>` positional syntax."""
+    if len(argv) < 2 or argv[0] != "backup":
+        return argv
+    rest = argv[1:]
+    idx = 0
+    while idx < len(rest):
+        token = rest[idx]
+        if token in ("-h", "--help"):
+            return argv
+        if token == "--data-dir":
+            idx += 2
+            continue
+        if token.startswith("--data-dir="):
+            idx += 1
+            continue
+        if token.startswith("-"):
+            return argv
+        if token in _BACKUP_SUBCOMMANDS:
+            return argv
+        return ["backup", "export", *rest]
+    return argv
+
+
+def _cmd_backup_export(args: argparse.Namespace) -> int:
     cfg = load_client_config()
     data_dir = Path(args.data_dir).expanduser() if args.data_dir else cfg.data_dir
     store = SQLiteStore(data_dir)
@@ -803,6 +845,172 @@ def _cmd_backup(args: argparse.Namespace) -> int:
             "Note: `.db` backup only contains metadata/index; use a `.tar.gz` destination to include `blobs/`.",
             file=sys.stderr,
         )
+    return 0
+
+
+def _cmd_backup_now(args: argparse.Namespace) -> int:
+    from agenthub.backup.config import BackupConfig
+    from agenthub.backup.runner import run_backup
+
+    logger = _ensure_backup_stderr_logger()
+    cfg = BackupConfig.from_env(data_dir=args.data_dir)
+    if args.if_enabled and not cfg.enabled:
+        if args.json:
+            print(json.dumps({"status": "skipped", "reason": "AGENTHUB_BACKUP_ENABLED is false"}))
+        return 0
+
+    result = run_backup(cfg, dry_run=args.dry_run, logger=logger)
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2, ensure_ascii=False))
+        return 0
+
+    if result.dry_run:
+        print(
+            f"[dry-run] Backup snapshot verified: {result.file_name} "
+            f"(raw={result.snapshot_bytes}B, compressed={result.compressed_bytes}B, "
+            f"artifact={result.uploaded_bytes}B, blobs={result.blob_count}, "
+            f"encrypted={result.encrypted}, md5={result.md5_checksum})"
+        )
+        return 0
+
+    print(
+        f"Backup succeeded: {result.remote_folder}/{result.file_name} "
+        f"(file_id={result.file_id}, bytes={result.uploaded_bytes}, "
+        f"blobs={result.blob_count}, md5={result.md5_checksum}, "
+        f"verified={result.verified})"
+    )
+    if result.retention_deleted or result.retention_failed:
+        print(
+            f"Retention: deleted={result.retention_deleted}, "
+            f"failed={result.retention_failed}"
+        )
+    return 0
+
+
+def _cmd_backup_status(args: argparse.Namespace) -> int:
+    from agenthub.backup.config import BackupConfig
+    from agenthub.backup.state import load_backup_state
+
+    cfg = BackupConfig.from_env(data_dir=args.data_dir)
+    state = load_backup_state(cfg.state_path)
+    if args.json:
+        payload = state.model_dump()
+        payload["enabled"] = cfg.enabled
+        payload["schedule"] = cfg.schedule
+        payload["state_path"] = str(cfg.state_path)
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0
+
+    print(f"Backup Status  : {state.last_status}")
+    print(f"Enabled        : {cfg.enabled} (schedule={cfg.schedule}, retention={cfg.retention_days}d)")
+    print(f"State File     : {cfg.state_path}")
+    print(f"Last Success   : {state.last_success_at or 'never'}")
+    if state.last_finished_at:
+        print(f"Last Run       : {state.last_started_at} -> {state.last_finished_at}")
+    if state.last_file_id:
+        folder_prefix = f"{state.last_remote_folder}/" if state.last_remote_folder else ""
+        print(f"Last File      : {folder_prefix}{state.last_file_name} (id={state.last_file_id})")
+        print(
+            f"Last Size/MD5  : {state.last_uploaded_bytes} bytes "
+            f"(snapshot={state.last_snapshot_bytes} bytes, md5={state.last_md5}, "
+            f"verified={state.last_verified})"
+        )
+    if state.last_error:
+        print(f"Last Error     : [{state.last_error_code or 'ERROR'}] {state.last_error}")
+    if state.pending_cleanup_dirs:
+        print(f"Preserved Tmp  : {len(state.pending_cleanup_dirs)} failed run dir(s) kept for debugging")
+    return 0
+
+
+def _cmd_backup_restore(args: argparse.Namespace) -> int:
+    from agenthub.backup.config import BackupConfig
+    from agenthub.backup.runner import restore_backup
+
+    logger = _ensure_backup_stderr_logger()
+    cfg = BackupConfig.from_env(data_dir=args.data_dir)
+    out_path = Path(args.out).expanduser() if args.out else None
+    key_file = Path(args.key_file).expanduser() if args.key_file else None
+    result = restore_backup(
+        cfg,
+        target_date=args.date,
+        output_path=out_path,
+        private_key_path=key_file,
+        logger=logger,
+    )
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2, ensure_ascii=False))
+        return 0
+
+    print(f"Restored snapshot: {result.file_name} (file_id={result.file_id})")
+    print(f"  output   : {result.output_path}")
+    print(f"  sqlite   : {result.db_path} (PRAGMA integrity_check: ok)")
+    print(f"  blobs    : {result.blob_count} file(s)")
+    print(f"  md5      : {result.md5_checksum} ({result.downloaded_bytes} bytes)")
+    print(
+        "Next step: inspect the restored files first. Before replacing the live "
+        "server data directory, stop `agenthub.service` first."
+    )
+    return 0
+
+
+def _cmd_backup_keygen(args: argparse.Namespace) -> int:
+    from agenthub.backup.crypto import generate_keypair, write_private_key_file
+
+    keypair = generate_keypair()
+    if args.out_private:
+        saved = write_private_key_file(
+            Path(args.out_private),
+            keypair,
+            force=args.force,
+        )
+        print(f"Saved private key (chmod 600): {saved}")
+        print(f"AGENTHUB_BACKUP_PUBLIC_KEY={keypair.public_key}")
+        print(
+            "IMPORTANT: Keep the private key offline on your local machine. "
+            "Never upload it to Google Drive or commit it to Git."
+        )
+        return 0
+
+    print(f"AGENTHUB_BACKUP_PUBLIC_KEY={keypair.public_key}")
+    print(f"AGENTHUB_BACKUP_PRIVATE_KEY={keypair.private_key}")
+    print(
+        "IMPORTANT: Put ONLY AGENTHUB_BACKUP_PUBLIC_KEY on the server. "
+        "Store the private key offline; losing it makes backups unrecoverable.",
+        file=sys.stderr,
+    )
+    return 0
+
+
+def _cmd_backup_schedule(args: argparse.Namespace) -> int:
+    from agenthub.backup.config import BackupConfig
+    from agenthub.backup.scheduler import (
+        render_cron_entry,
+        render_systemd_service,
+        render_systemd_timer,
+    )
+
+    cfg = BackupConfig.from_env(data_dir=args.data_dir)
+    schedule = args.schedule or cfg.schedule
+    if args.format == "cron":
+        print(
+            render_cron_entry(
+                schedule=schedule,
+                remote_base=args.remote_base,
+                data_dir=args.data_dir,
+            )
+        )
+        return 0
+
+    print("# /etc/systemd/system/agenthub-backup.service")
+    print(
+        render_systemd_service(
+            remote_base=args.remote_base,
+            service_user=args.user or "",
+            data_dir=args.data_dir,
+        )
+    )
+    print("# /etc/systemd/system/agenthub-backup.timer")
+    print(render_systemd_timer(schedule=schedule))
     return 0
 
 
@@ -1393,10 +1601,81 @@ def build_parser() -> argparse.ArgumentParser:
     p_hb.set_defaults(func=_cmd_heartbeat)
 
     # backup
-    p_bk = sub.add_parser("backup", help="Create a consistent backup (.tar.gz includes blobs/, .db is SQLite only)")
-    p_bk.add_argument("dest", help="Destination .tar.gz (full) or .db (SQLite-only) path")
-    p_bk.add_argument("--data-dir", default=None)
-    p_bk.set_defaults(func=_cmd_backup)
+    p_bk = sub.add_parser(
+        "backup",
+        help="Google Drive encrypted backup/restore (or local export: `aghub backup <file.tar.gz>`)",
+    )
+    bk_sub = p_bk.add_subparsers(dest="backup_action", required=True)
+
+    p_bk_now = bk_sub.add_parser("now", help="Run a Google Drive backup immediately")
+    p_bk_now.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Create, compress, and encrypt snapshot locally without uploading to Drive",
+    )
+    p_bk_now.add_argument(
+        "--if-enabled",
+        action="store_true",
+        help="Exit cleanly without backing up when AGENTHUB_BACKUP_ENABLED is false (for timers)",
+    )
+    p_bk_now.add_argument("--data-dir", default=None, help="Override AgentHub data directory")
+    p_bk_now.add_argument("--json", action="store_true", help="Emit JSON summary")
+    p_bk_now.set_defaults(func=_cmd_backup_now)
+
+    p_bk_status = bk_sub.add_parser("status", help="Show latest backup status and metadata")
+    p_bk_status.add_argument("--data-dir", default=None, help="Override AgentHub data directory")
+    p_bk_status.add_argument("--json", action="store_true", help="Emit JSON output")
+    p_bk_status.set_defaults(func=_cmd_backup_status)
+
+    p_bk_restore = bk_sub.add_parser(
+        "restore",
+        help="Download, decrypt, and verify a Google Drive backup into a new local path",
+    )
+    p_bk_restore.add_argument("--date", required=True, help="Backup date to restore (YYYY-MM-DD)")
+    p_bk_restore.add_argument(
+        "--out",
+        default=None,
+        help="Target output directory (default: ./agenthub-restored-YYYYMMDD)",
+    )
+    p_bk_restore.add_argument(
+        "--key-file",
+        default=None,
+        help="Path to local backup private key file (or set AGENTHUB_BACKUP_PRIVATE_KEY_PATH)",
+    )
+    p_bk_restore.add_argument("--data-dir", default=None, help="Override AgentHub data directory")
+    p_bk_restore.add_argument("--json", action="store_true", help="Emit JSON summary")
+    p_bk_restore.set_defaults(func=_cmd_backup_restore)
+
+    p_bk_keygen = bk_sub.add_parser(
+        "keygen",
+        help="Generate an X25519 public/private keypair for backup encryption",
+    )
+    p_bk_keygen.add_argument(
+        "--out-private",
+        default=None,
+        help="Write private key to this path with 0600 permissions instead of stdout",
+    )
+    p_bk_keygen.add_argument("--force", action="store_true", help="Overwrite existing private key file")
+    p_bk_keygen.set_defaults(func=_cmd_backup_keygen)
+
+    p_bk_sched = bk_sub.add_parser(
+        "schedule",
+        help="Print ready-to-install systemd timer/service units or crontab entry",
+    )
+    p_bk_sched.add_argument("--format", choices=["systemd", "cron"], default="systemd")
+    p_bk_sched.add_argument("--schedule", default=None, help="Daily HH:MM time (default: from env or 03:00)")
+    p_bk_sched.add_argument("--remote-base", default="/data/agenthub", help="Server base directory")
+    p_bk_sched.add_argument("--user", default="", help="Optional systemd User/Group")
+    p_bk_sched.add_argument("--data-dir", default=None, help="Optional data directory override")
+    p_bk_sched.set_defaults(func=_cmd_backup_schedule)
+
+    p_bk_exp = bk_sub.add_parser(
+        "export",
+        help="Create a local consistent backup (.tar.gz includes blobs/, .db is SQLite only)",
+    )
+    p_bk_exp.add_argument("dest", help="Destination .tar.gz (full) or .db (SQLite-only) path")
+    p_bk_exp.add_argument("--data-dir", default=None)
+    p_bk_exp.set_defaults(func=_cmd_backup_export)
 
     # demo-seed
     p_demo = sub.add_parser("demo-seed", help="Seed the paper_draft demo repository")
@@ -1521,7 +1800,8 @@ def _ensure_utf8_stdio() -> None:
 def main(argv: list[str] | None = None) -> int:
     _ensure_utf8_stdio()
     parser = build_parser()
-    args = parser.parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    args = parser.parse_args(_normalize_backup_argv(raw_argv))
     try:
         return int(args.func(args))
     except Exception as exc:

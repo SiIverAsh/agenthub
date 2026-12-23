@@ -1,0 +1,11 @@
+[Unit]
+Description=Run AgentHub Google Drive Backup Daily
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+RandomizedDelaySec=300
+Persistent=true
+Unit=agenthub-backup.service
+
+[Install]
+WantedBy=timers.target

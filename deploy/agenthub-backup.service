@@ -1,0 +1,18 @@
+[Unit]
+Description=AgentHub Nightly Google Drive Backup
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Uncomment to run under a dedicated non-root user:
+# User=agenthub
+# Group=agenthub
+WorkingDirectory=/data/agenthub/app
+EnvironmentFile=/data/agenthub/.env
+ExecStart=/data/agenthub/app/.venv/bin/aghub backup now --data-dir /data/agenthub/data --if-enabled
+MemoryMax=512M
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true

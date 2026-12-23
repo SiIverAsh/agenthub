@@ -10,6 +10,7 @@ set -euo pipefail
 #   SSH_PORT="22"
 #   REMOTE_BASE="/data/agenthub"
 #   AGENTHUB_PORT="8765"
+#   AGENTHUB_BACKUP_SCHEDULE="03:00"  # daily timer HH:MM (runs only if AGENTHUB_BACKUP_ENABLED=true in .env)
 #   SERVICE_USER=""            # e.g. "agenthub" to run systemd unit as a dedicated non-root user
 #   UV_DEFAULT_INDEX=""        # optional custom PyPI mirror
 #
@@ -20,6 +21,7 @@ SSH_TARGET="${SSH_TARGET:-${1:-}}"
 SSH_PORT="${SSH_PORT:-22}"
 REMOTE_BASE="${REMOTE_BASE:-/data/agenthub}"
 AGENTHUB_PORT="${AGENTHUB_PORT:-8765}"
+AGENTHUB_BACKUP_SCHEDULE="${AGENTHUB_BACKUP_SCHEDULE:-03:00}"
 SERVICE_USER="${SERVICE_USER:-}"
 UV_DEFAULT_INDEX="${UV_DEFAULT_INDEX:-}"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -117,9 +119,43 @@ NoNewPrivileges=true
 WantedBy=multi-user.target
 UNIT
 
+cat > /etc/systemd/system/agenthub-backup.service <<UNIT
+[Unit]
+Description=AgentHub Nightly Google Drive Backup
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+\${USER_LINE}
+WorkingDirectory=${REMOTE_BASE}/app
+EnvironmentFile=${REMOTE_BASE}/.env
+ExecStart=${REMOTE_BASE}/app/.venv/bin/aghub backup now --data-dir ${REMOTE_BASE}/data --if-enabled
+MemoryMax=512M
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+UNIT
+
+cat > /etc/systemd/system/agenthub-backup.timer <<UNIT
+[Unit]
+Description=Run AgentHub Google Drive Backup Daily
+
+[Timer]
+OnCalendar=*-*-* ${AGENTHUB_BACKUP_SCHEDULE}:00
+RandomizedDelaySec=300
+Persistent=true
+Unit=agenthub-backup.service
+
+[Install]
+WantedBy=timers.target
+UNIT
+
 systemctl daemon-reload
 systemctl enable agenthub.service
 systemctl restart agenthub.service
+systemctl enable --now agenthub-backup.timer
 
 HEALTH_OK=0
 for i in 1 2 3 4 5 6 7 8 9 10; do
