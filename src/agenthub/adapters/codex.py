@@ -247,11 +247,12 @@ class CodexAdapter(BaseAdapter):
                             continue
                         if not turns or turns[-1].role != "user" or turns[-1].text != clean_u:
                             turns.append(TranscriptTurn(role="user", text=clean_u, timestamp=ts))
-                    elif role_raw == "assistant" and text:
-                        if not turns or turns[-1].role != "agent" or turns[-1].text != text:
-                            turns.append(
-                                TranscriptTurn(role="agent", text=text, timestamp=ts, model=model)
-                            )
+                    elif role_raw == "assistant" and text and (
+                        not turns or turns[-1].role != "agent" or turns[-1].text != text
+                    ):
+                        turns.append(
+                            TranscriptTurn(role="agent", text=text, timestamp=ts, model=model)
+                        )
                 elif ptype in ("function_call", "custom_tool_call"):
                     raw_args = str(payload.get("arguments") or payload.get("input") or "")
                     for f in _extract_files_from_args(raw_args, cwd):
@@ -264,9 +265,10 @@ class CodexAdapter(BaseAdapter):
                 msg = payload.get("message") or payload.get("last_agent_message")
                 if etype == "user_message" and isinstance(msg, str) and msg.strip():
                     clean_msg = _clean_codex_user_text(msg)
-                    if clean_msg:
-                        if not turns or turns[-1].role != "user" or turns[-1].text != clean_msg:
-                            turns.append(TranscriptTurn(role="user", text=clean_msg, timestamp=ts))
+                    if clean_msg and (
+                        not turns or turns[-1].role != "user" or turns[-1].text != clean_msg
+                    ):
+                        turns.append(TranscriptTurn(role="user", text=clean_msg, timestamp=ts))
                 elif etype in ("agent_message", "task_complete") and isinstance(msg, str) and msg.strip():
                     clean_msg = msg.strip()
                     if not turns or turns[-1].role != "agent" or turns[-1].text != clean_msg:

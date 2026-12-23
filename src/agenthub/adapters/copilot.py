@@ -220,9 +220,13 @@ def _load_app_metadata(copilot_dir: Path) -> dict[str, _AppSessionMeta]:
                 if row["is_running"]:
                     m.status = "running"
                 for pref in (row["forked_from"], row["creator_sid"]):
-                    if isinstance(pref, str) and pref.strip() and pref.strip() != sid:
-                        if pref.strip() not in m.parent_refs:
-                            m.parent_refs.append(pref.strip())
+                    if (
+                        isinstance(pref, str)
+                        and pref.strip()
+                        and pref.strip() != sid
+                        and pref.strip() not in m.parent_refs
+                    ):
+                        m.parent_refs.append(pref.strip())
         else:
             title_expr = "title" if "title" in s_cols else "NULL"
             fork_expr = "forked_from_session_id" if "forked_from_session_id" in s_cols else "NULL"
@@ -376,9 +380,11 @@ def _reconstruct_vscode_delta_jsonl(raw_text: str) -> dict[str, Any]:
         cur: Any = state
         ok = True
         for seg in path[:-1]:
-            if isinstance(cur, dict) and isinstance(seg, str) and seg in cur:
-                cur = cur[seg]
-            elif isinstance(cur, list) and isinstance(seg, int) and 0 <= seg < len(cur):
+            if (
+                isinstance(cur, dict) and isinstance(seg, str) and seg in cur
+            ) or (
+                isinstance(cur, list) and isinstance(seg, int) and 0 <= seg < len(cur)
+            ):
                 cur = cur[seg]
             else:
                 ok = False
@@ -389,7 +395,11 @@ def _reconstruct_vscode_delta_jsonl(raw_text: str) -> dict[str, Any]:
         if kind == 1:
             if isinstance(cur, dict) and isinstance(last, str):
                 cur[last] = obj.get("v")
-            elif isinstance(cur, list) and isinstance(last, int) and 0 <= last < len(cur):
+            elif (
+                isinstance(cur, list)
+                and isinstance(last, int)
+                and 0 <= last < len(cur)
+            ):
                 cur[last] = obj.get("v")
         elif kind == 2:
             target = None
@@ -398,7 +408,8 @@ def _reconstruct_vscode_delta_jsonl(raw_text: str) -> dict[str, Any]:
             elif isinstance(cur, list) and isinstance(last, int) and 0 <= last < len(cur):
                 target = cur[last]
             if isinstance(target, list):
-                items = obj.get("v") if isinstance(obj.get("v"), list) else []
+                value = obj.get("v")
+                items = value if isinstance(value, list) else []
                 idx = obj.get("i")
                 if isinstance(idx, int) and 0 <= idx <= len(target):
                     target[idx:] = items
@@ -588,10 +599,11 @@ class CopilotAdapter(BaseAdapter):
                     return True
             except OSError:
                 continue
-        if filter_norm_remote and sess.remote_hint:
-            if normalize_remote_url(sess.remote_hint) == filter_norm_remote:
-                return True
-        return False
+        return bool(
+            filter_norm_remote
+            and sess.remote_hint
+            and normalize_remote_url(sess.remote_hint) == filter_norm_remote
+        )
 
     def _parse_session_state_dir(
         self,
@@ -641,7 +653,9 @@ class CopilotAdapter(BaseAdapter):
                 ended_at = ts
 
             etype = rec.get("type")
-            data = rec.get("data") if isinstance(rec.get("data"), dict) else {}
+            data = rec.get("data")
+            if not isinstance(data, dict):
+                data = {}
 
             if etype == "session.start":
                 if isinstance(data.get("sessionId"), str) and data["sessionId"].strip():
@@ -675,9 +689,10 @@ class CopilotAdapter(BaseAdapter):
                         turns.append(TranscriptTurn(role="user", text=text_u, timestamp=ts))
 
             elif etype == "assistant.message":
+                raw_model = data.get("model")
                 msg_model = (
-                    data.get("model").strip()
-                    if isinstance(data.get("model"), str) and data["model"].strip()
+                    raw_model.strip()
+                    if isinstance(raw_model, str) and raw_model.strip()
                     else model
                 )
                 raw_a = data.get("content")
@@ -706,14 +721,13 @@ class CopilotAdapter(BaseAdapter):
             cwd = None
 
         # Fall back to App source_path / main_repo_path if worktree path was cleaned up
-        if meta:
-            if not cwd or not Path(cwd).exists():
-                for fallback_p in (meta.source_path, meta.main_repo_path):
-                    if fallback_p and Path(fallback_p).exists():
-                        cwd = fallback_p
-                        break
-                if not cwd:
-                    cwd = meta.source_path or meta.main_repo_path
+        if meta and (not cwd or not Path(cwd).exists()):
+            for fallback_p in (meta.source_path, meta.main_repo_path):
+                if fallback_p and Path(fallback_p).exists():
+                    cwd = fallback_p
+                    break
+            if not cwd:
+                cwd = meta.source_path or meta.main_repo_path
 
         files: list[str] = []
         seen_f: set[str] = set()
@@ -868,7 +882,7 @@ class CopilotAdapter(BaseAdapter):
             return None
         try:
             data = json.loads(ws_json.read_text(encoding="utf-8", errors="replace"))
-        except Exception:
+        except (OSError, json.JSONDecodeError):
             return None
         if not isinstance(data, dict):
             return None
